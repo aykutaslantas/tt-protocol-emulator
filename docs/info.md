@@ -9,12 +9,16 @@ You can also include images in this folder and reference them in the markdown. E
 
 ## How it works
 
-Explain how your project works
+Work in progress. Currently a fixed UART transmitter that repeatedly sends a test
+string on uo[0]. This will become a programmable protocol emulator built from
+PIO-like state machines
 
 ## How to test
 
-Explain how to use your project
+Connect a USB-UART adapter's RX pin to uo[0] (3.3V logic), open a terminal at
+115200 baud, 8N1.
+
 
 ## External hardware
 
-List external hardware used in your project (e.g. PMOD, LED display, etc), if any
+USB-UART adapter (3.3V).
