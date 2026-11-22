@@ -20,6 +20,7 @@ module uart_tx #(
   // ---------------------------------------------------------------
   localparam integer DIV = (CLK_HZ + BAUD / 2) / BAUD;
   localparam integer CW  = $clog2(DIV);
+  localparam [CW-1:0] DIV_M1 = DIV - 1;   // 520, baud_cnt ile ayni genislikte
 
   reg [CW-1:0] baud_cnt;   // bir bit suresi boyunca sayar
   reg [3:0]    bit_cnt;    // frame icindeki bit: 0..9
@@ -27,7 +28,7 @@ module uart_tx #(
   reg [2:0]    char_idx;   // stringdeki karakter: 0..6
   reg          busy;       // frame gonderiliyor mu
 
-  wire tick = (baud_cnt == DIV - 1);
+  wire tick = (baud_cnt == DIV_M1);
 
   // ---------------------------------------------------------------
   // Karakter ROM'u: "Hello\r\n"

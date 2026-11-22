@@ -1,5 +1,8 @@
 .DS_Store
 .idea
+sim_build/
+results.xml
+__pycache__/
 *.vcd
 *.fst
 *.fst.hier
