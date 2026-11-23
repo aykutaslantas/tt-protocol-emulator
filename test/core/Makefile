@@ -1,0 +1,13 @@
+SIM ?= icarus
+TOPLEVEL_LANG ?= verilog
+
+SRC_DIR = $(PWD)/../../src
+VERILOG_SOURCES += $(SRC_DIR)/core.v $(SRC_DIR)/sm.v $(SRC_DIR)/fifo.v $(SRC_DIR)/imem.v
+
+COCOTB_TOPLEVEL     = core
+COCOTB_TEST_MODULES = test_core
+
+# test/common/protoemu.py'yi import edebilmek icin
+export PYTHONPATH := $(PWD)/../common:$(PYTHONPATH)
+
+include $(shell cocotb-config --makefiles)/Makefile.sim

@@ -31,7 +31,8 @@ module sm (
     output wire        tx_pop,
 
     // Pinler
-    output wire [15:0] pins_out
+    output wire [15:0] pins_out,
+    output wire [15:0] pins_mask
 );
 
   localparam [3:0] OP_JMP  = 4'h0,
@@ -190,5 +191,6 @@ module sm (
 
   assign pc_o     = pc;
   assign pins_out = pins;
+  assign pins_mask = out_mask | set_mask;
 
 endmodule
