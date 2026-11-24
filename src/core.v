@@ -21,6 +21,7 @@ module core #(
     input  wire [NSM-1:0]    tx_push,
     input  wire [31:0]       tx_push_data,
     output wire [NSM-1:0]    tx_full,
+    output wire [NSM-1:0]    tx_empty,
     output wire [NSM-1:0]    tx_overflow,
     input  wire [NSM-1:0]    tx_clear_ovf,
 
@@ -109,6 +110,7 @@ module core #(
           .pins_out    (sm_pins [i*16 +: 16]),
           .pins_mask   (sm_masks[i*16 +: 16])
       );
+	assign tx_empty[i] = fifo_empty;
     end
   endgenerate
 
