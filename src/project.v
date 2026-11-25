@@ -1,7 +1,16 @@
-
 /*
  * Copyright (c) 2026 Aykut Ismet Aslantas, Hayrunisa Iclek
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Protocol Emulator: 4 programlanabilir state machine (PIO benzeri), SPI ile yonetilir.
+ *
+ *   RP2350 --SPI--> spi_slave --byte--> host_ctrl --> core (4 SM + imem + TX FIFO) --> pinler
+ *
+ * Pinler:
+ *   ui_in[4]  SPI CS_n      ui_in[5]  SPI SCK      ui_in[6]  SPI MOSI
+ *   uo_out[7] SPI MISO      uo_out[6:0] SM pin 0..6
+ *   uio[7:0]  SM pin 8..15  (yon: uio_oe = pins_driven, reset sirasinda hepsi input)
+ *   SM pin 7 fiziksel pine bagli degil (uo_out[7] MISO'ya ayrildi).
  */
 
 `default_nettype none
@@ -17,23 +26,121 @@ module tt_um_aykutaslantas_protoemu (
     input  wire       rst_n     // reset_n - low to reset
 );
 
-  wire uart_tx_o;
+  localparam integer NSM = 4;
 
-  uart_tx #(
-      .CLK_HZ(60_000_000),
-      .BAUD  (115_200)
-  ) u_uart_tx (
-      .clk  (clk),
-      .rst_n(rst_n),
-      .tx   (uart_tx_o)
+  // ---------------------------------------------------------------
+  // Reset synchronizer: rst_n RP2350'den asenkron gelir.
+  // Birakma (0->1) clock'a hizalanir, butun moduller ayni cycle'da uyanir.
+  // ---------------------------------------------------------------
+  reg rst_ff1, rst_ff2;
+  always @(posedge clk) begin
+    rst_ff1 <= rst_n;     // 1. kademe: metastable olabilir
+    rst_ff2 <= rst_ff1;   // 2. kademe: toparlanma icin tam bir cycle
+  end
+  wire rst_n_s = rst_ff2;
+
+  // ---------------------------------------------------------------
+  // Baglanti kablolari
+  // ---------------------------------------------------------------
+  // spi_slave <-> host_ctrl
+  wire             frame_start;
+  wire             frame_active;
+  wire [7:0]       rx_byte;
+  wire             rx_valid;
+  wire [7:0]       tx_byte;
+  wire             miso;
+
+  // host_ctrl <-> core
+  wire             imem_we;
+  wire [5:0]       imem_waddr;
+  wire [15:0]      imem_wdata;
+  wire [NSM-1:0]   tx_push;
+  wire [31:0]      tx_push_data;
+  wire [NSM-1:0]   tx_clear_ovf;
+  wire [NSM-1:0]   tx_full;
+  wire [NSM-1:0]   tx_empty;
+  wire [NSM-1:0]   tx_overflow;
+  wire [NSM-1:0]   sm_en;
+  wire [NSM*32-1:0] cfg_clkdiv;
+  wire [NSM*32-1:0] cfg_pinctrl;
+
+  // core -> pinler
+  wire [15:0]      pins_out;
+  wire [15:0]      pins_driven;
+
+  // ---------------------------------------------------------------
+  // Moduller
+  // ---------------------------------------------------------------
+  spi_slave u_spi (
+      .clk         (clk),
+      .rst_n       (rst_n_s),
+      .sck_i       (ui_in[5]),
+      .cs_n_i      (ui_in[4]),
+      .mosi_i      (ui_in[6]),
+      .miso_o      (miso),
+      .frame_start (frame_start),
+      .frame_active(frame_active),
+      .rx_byte     (rx_byte),
+      .rx_valid    (rx_valid),
+      .tx_byte     (tx_byte)
   );
 
-  // uo[0] = UART TX, diger output'lar 0
-  assign uo_out  = {7'b0, uart_tx_o};
-  assign uio_out = 8'b0;
-  assign uio_oe  = 8'b0;   // tum bidir pinler input (high-Z)
+  host_ctrl #(
+      .NSM(NSM)
+  ) u_host (
+      .clk         (clk),
+      .rst_n       (rst_n_s),
+      .frame_active(frame_active),
+      .rx_byte     (rx_byte),
+      .rx_valid    (rx_valid),
+      .tx_byte     (tx_byte),
+      .imem_we     (imem_we),
+      .imem_waddr  (imem_waddr),
+      .imem_wdata  (imem_wdata),
+      .tx_push     (tx_push),
+      .tx_push_data(tx_push_data),
+      .tx_clear_ovf(tx_clear_ovf),
+      .tx_full     (tx_full),
+      .tx_empty    (tx_empty),
+      .tx_overflow (tx_overflow),
+      .sm_en       (sm_en),
+      .cfg_clkdiv  (cfg_clkdiv),
+      .cfg_pinctrl (cfg_pinctrl)
+  );
 
-  // Kullanilmayan input'lar
-  wire _unused = &{ena, ui_in, uio_in, 1'b0};
+  core #(
+      .NSM(NSM)
+  ) u_core (
+      .clk         (clk),
+      .rst_n       (rst_n_s),
+      .imem_we     (imem_we),
+      .imem_waddr  (imem_waddr),
+      .imem_wdata  (imem_wdata),
+      .tx_push     (tx_push),
+      .tx_push_data(tx_push_data),
+      .tx_full     (tx_full),
+      .tx_empty    (tx_empty),
+      .tx_overflow (tx_overflow),
+      .tx_clear_ovf(tx_clear_ovf),
+      .sm_en       (sm_en),
+      .cfg_clkdiv  (cfg_clkdiv),
+      .cfg_pinctrl (cfg_pinctrl),
+      .pins_out    (pins_out),
+      .pins_driven (pins_driven)
+  );
+
+  // ---------------------------------------------------------------
+  // Pinler
+  // ---------------------------------------------------------------
+  assign uo_out  = {miso, pins_out[6:0]};
+  assign uio_out = pins_out[15:8];
+
+  // Ham rst_n ile kombinasyonel kapatma: reset geldigi anda (clock beklemeden)
+  // butun uio pinleri high-Z olur. Kartta ayni pinleri RP2350 de surebilir.
+  assign uio_oe  = rst_n ? pins_driven[15:8] : 8'h00;
+
+  // Kullanilmayan sinyaller
+  wire _unused = &{ena, ui_in[7], ui_in[3:0], uio_in, frame_start,
+                   pins_out[7], pins_driven[7:0], 1'b0};
 
 endmodule
