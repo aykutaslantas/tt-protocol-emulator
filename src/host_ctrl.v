@@ -7,12 +7,17 @@
  *   0x03 REG_READ   : reg, 4 dummy byte; MISO'dan b3 b2 b1 b0 (anlik goruntu)
  *   0x1n TX_BYTES   : her byte SM n FIFO'suna bir word (shiftdir'e gore hizali)
  *   0x2n TX_WORDS   : her 4 byte (MSB once) SM n FIFO'suna bir word
+ *   0x3n RX_READ    : dummy byte'lar; MISO'dan SM n RX FIFO'sunun word'leri (MSB once),
+ *                     veri komuttan hemen sonraki byte'ta baslar. FIFO bossa word 0 doner
+ *                     ve pop yapilmaz. Pop, word'un son byte'i verildiginde yapilir
+ *                     (commit point): frame bitince bakilan ama gonderilmeyen word kaybolmaz.
  *   diger           : frame'in geri kalani yok sayilir
  *
  * Register map:
  *   0x00     CTRL        [NSM-1:0] sm_en
- *   0x01     STATUS      [3:0] tx_full, [7:4] tx_empty, [11:8] tx_overflow
- *                        (yazma: [11:8]'de 1 olan bitlerin overflow'u temizlenir)
+ *   0x01     STATUS      [3:0] tx_full, [7:4] tx_empty, [11:8] tx_overflow,
+ *                        [15:12] rx_empty, [19:16] rx_full, [23:20] rx_overflow
+ *                        (yazma, W1C: [11:8] ve [23:20]'de 1 olan bitlerin overflow'u temizlenir)
  *   0x10+2n  SMn_CLKDIV
  *   0x11+2n  SMn_PINCTRL
  *
@@ -46,6 +51,14 @@ module host_ctrl #(
     input  wire [NSM-1:0]    tx_empty,
     input  wire [NSM-1:0]    tx_overflow,
 
+    // core: RX FIFO'lar (SM -> host)
+    output reg  [NSM-1:0]    rx_pop,
+    output reg  [NSM-1:0]    rx_clear_ovf,
+    input  wire [NSM*32-1:0] rx_rdata,     // FWFT: her FIFO'nun bastaki word'u
+    input  wire [NSM-1:0]    rx_empty,
+    input  wire [NSM-1:0]    rx_full,
+    input  wire [NSM-1:0]    rx_overflow,
+
     // core: kontrol ve config
     output reg  [NSM-1:0]    sm_en,
     output reg  [NSM*32-1:0] cfg_clkdiv,
@@ -65,19 +78,21 @@ module host_ctrl #(
                    S_RD_DATA   = 4'd7,
                    S_TXB       = 4'd8,
                    S_TXW       = 4'd9,
-                   S_IGNORE    = 4'd10;
+                   S_IGNORE    = 4'd10,
+                   S_RXR       = 4'd11;
 
   // Kontrol register'lari (reset'li)
   reg [3:0] state;
-  reg [1:0] cnt;          // WR_DATA ve TXW icin byte sayaci (0..3)
+  reg [1:0] cnt;          // WR_DATA, TXW ve RXR icin byte sayaci (0..3)
   reg [7:0] reg_addr;     // REG_WRITE hedef adresi
-  reg [1:0] sm_sel;       // TX_BYTES / TX_WORDS hedef SM'i
+  reg [1:0] sm_sel;       // TX_BYTES / TX_WORDS / RX_READ hedef SM'i
   reg [5:0] imem_addr;    // IMEM_WRITE adres sayaci
+  reg       word_ok;      // RX_READ: gonderilen word gercek mi (bakarken FIFO dolu muydu)
 
   // Veri register'lari (reset'siz)
   reg [7:0]  imem_hi;     // instruction'in ust byte'i, lo gelene kadar bekler
   reg [23:0] acc;         // 32-bit kelimenin ilk 3 byte'i
-  reg [31:0] rd_shadow;   // REG_READ anlik goruntusu
+  reg [31:0] rd_shadow;   // REG_READ / RX_READ anlik goruntusu
 
   // 4. byte geldigi anda tam kelime
   wire [31:0] word = {acc, rx_byte};
@@ -91,6 +106,9 @@ module host_ctrl #(
     status[0 +: NSM]   = tx_full;
     status[4 +: NSM]   = tx_empty;
     status[8 +: NSM]   = tx_overflow;
+    status[12 +: NSM]  = rx_empty;
+    status[16 +: NSM]  = rx_full;
+    status[20 +: NSM]  = rx_overflow;
   end
 
   wire rd_is_cfg = (rx_byte[7:4]  == 4'h1) && (rx_byte[3:1]  < NSM);
@@ -108,14 +126,23 @@ module host_ctrl #(
                           : cfg_clkdiv [rx_byte[3:1]*32 +: 32];
   end
 
+  // RX_READ: hangi SM? Komut byte'inda sm_sel henuz yazilmadi -> rx_byte'tan al
+  wire        is_rx_cmd  = (rx_byte[7:4] == 4'h3) && (rx_byte[3:0] < NSM);
+  wire [1:0]  rx_sel     = (state == S_CMD) ? rx_byte[1:0] : sm_sel;
+  wire        rx_head_ok = !rx_empty[rx_sel];
+  wire [31:0] rx_word    = rx_head_ok ? rx_rdata[rx_sel*32 +: 32] : 32'd0;  // bossa 0
+
   // ---------------------------------------------------------------
   // 3. MISO'ya gidecek byte (kombinasyonel)
   //    spi_slave bunu rx_valid cycle'inda alir ve SONRAKI byte'ta gonderir.
   // ---------------------------------------------------------------
   always @(*) begin
     case (state)
+      S_CMD:     tx_byte = is_rx_cmd ? rx_word[31:24] : 8'h00;  // RX_READ: ilk word'un b3'u
       S_RD_ADDR: tx_byte = rd_val[31:24];      // adres su an geliyor -> b3 hemen hazir
       S_RD_DATA: tx_byte = rd_shadow[23:16];   // b2, b1, b0, sonra 0
+      S_RXR:     tx_byte = (cnt == 2'd0) ? rx_word[31:24]       // yeni word'e bak (peek)
+                                         : rd_shadow[23:16];    // b2, b1, b0
       default:   tx_byte = 8'h00;
     endcase
   end
@@ -137,6 +164,9 @@ module host_ctrl #(
       imem_waddr   <= 6'd0;
       tx_push      <= {NSM{1'b0}};
       tx_clear_ovf <= {NSM{1'b0}};
+      rx_pop       <= {NSM{1'b0}};
+      rx_clear_ovf <= {NSM{1'b0}};
+      word_ok      <= 1'b0;
       sm_en        <= {NSM{1'b0}};
       cfg_clkdiv   <= {NSM*32{1'b0}};
       cfg_pinctrl  <= {NSM*32{1'b0}};
@@ -145,6 +175,8 @@ module host_ctrl #(
       imem_we      <= 1'b0;
       tx_push      <= {NSM{1'b0}};
       tx_clear_ovf <= {NSM{1'b0}};
+      rx_pop       <= {NSM{1'b0}};
+      rx_clear_ovf <= {NSM{1'b0}};
 
       if (!frame_active) begin
         // CS high: frame bitti, bir sonraki ilk byte yine komut
@@ -161,6 +193,12 @@ module host_ctrl #(
               8'h03:   state <= S_RD_ADDR;
               8'h1?:   state <= (rx_byte[3:0] < NSM) ? S_TXB : S_IGNORE;
               8'h2?:   state <= (rx_byte[3:0] < NSM) ? S_TXW : S_IGNORE;
+              8'h3?:   if (is_rx_cmd) begin
+                         state   <= S_RXR;
+                         cnt     <= 2'd1;          // ilk word'un b3'u bu byte'ta verildi
+                         word_ok <= rx_head_ok;
+                       end else
+                         state   <= S_IGNORE;
               default: state <= S_IGNORE;
             endcase
           end
@@ -189,8 +227,10 @@ module host_ctrl #(
               state <= S_IGNORE;               // fazladan byte gelirse yok say
               if (reg_addr == 8'h00)
                 sm_en <= word[NSM-1:0];
-              else if (reg_addr == 8'h01)
+              else if (reg_addr == 8'h01) begin
                 tx_clear_ovf <= word[8 +: NSM];
+                rx_clear_ovf <= word[20 +: NSM];
+              end
               else if (wr_is_cfg) begin
                 if (reg_addr[0]) cfg_pinctrl[reg_addr[3:1]*32 +: 32] <= word;
                 else             cfg_clkdiv [reg_addr[3:1]*32 +: 32] <= word;
@@ -206,6 +246,14 @@ module host_ctrl #(
           S_TXW: begin
             cnt <= cnt + 2'd1;
             if (cnt == 2'd3) tx_push[sm_sel] <= 1'b1;
+          end
+
+          // --- RX_READ ---
+          // cnt 0: yeni word'e bak (peek), 1-2: kaydir, 3: son byte verildi -> pop (commit)
+          S_RXR: begin
+            cnt <= cnt + 2'd1;
+            if (cnt == 2'd0) word_ok <= rx_head_ok;
+            if (cnt == 2'd3) rx_pop[sm_sel] <= word_ok;
           end
 
           default: ;                           // S_RD_DATA, S_IGNORE
@@ -230,6 +278,9 @@ module host_ctrl #(
         S_TXB:     tx_push_data <= shiftdir_sel ? {rx_byte, 24'd0} : {24'd0, rx_byte};
         S_RD_ADDR: rd_shadow  <= rd_val;                       // anlik goruntu
         S_RD_DATA: rd_shadow  <= {rd_shadow[23:0], 8'h00};     // bir byte kaydir
+        S_CMD:     if (is_rx_cmd) rd_shadow <= rx_word;         // RX_READ: ilk word
+        S_RXR:     rd_shadow  <= (cnt == 2'd0) ? rx_word                    // yeni word
+                                               : {rd_shadow[23:0], 8'h00};  // kaydir
         default: ;
       endcase
     end

@@ -2,10 +2,13 @@
 host_ctrl birim testleri (byte seviyesi).
 
 spi_slave yerine test, rx_byte/rx_valid/frame_active'i dogrudan surer.
-core yerine test, imem/tx_push/tx_clear_ovf pulse'larini bir monitor ile toplar
-ve tx_full/tx_empty/tx_overflow girislerini kendisi verir.
+core yerine test, imem/tx_push/tx_clear_ovf/rx_pop/rx_clear_ovf pulse'larini bir
+monitor ile toplar ve tx_*/rx_* durum girislerini kendisi verir. RX FIFO icin
+kucuk bir Python modeli (rx_fifo_model) var.
 Butun girisler clk'nin dusen kenarinda degistirilir.
 """
+
+from collections import deque
 
 import cocotb
 from cocotb.clock import Clock
@@ -30,6 +33,12 @@ async def monitor(dut, log):
         clr = int(dut.tx_clear_ovf.value)
         if clr:
             log["clr"].append(clr)
+        pop = int(dut.rx_pop.value)
+        if pop:
+            log["pop"].append(pop)
+        rclr = int(dut.rx_clear_ovf.value)
+        if rclr:
+            log["rclr"].append(rclr)
 
 
 async def setup(dut):
@@ -41,11 +50,15 @@ async def setup(dut):
     dut.tx_full.value = 0
     dut.tx_empty.value = 0
     dut.tx_overflow.value = 0
+    dut.rx_rdata.value = 0
+    dut.rx_empty.value = 0
+    dut.rx_full.value = 0
+    dut.rx_overflow.value = 0
     for _ in range(3):
         await FallingEdge(dut.clk)
     dut.rst_n.value = 1
     await FallingEdge(dut.clk)
-    log = {"imem": [], "push": [], "clr": []}
+    log = {"imem": [], "push": [], "clr": [], "pop": [], "rclr": []}
     cocotb.start_soon(monitor(dut, log))
     return log
 
@@ -84,6 +97,29 @@ async def reg_read(dut, addr, between=None):
     s = await frame(dut, [0x03, addr, 0, 0, 0, 0], between)
     # s[1] adres byte'inda hazirlanan b3, s[2..4] dummy'lerde b2 b1 b0
     return int.from_bytes(bytes(s[1:5]), "big")
+
+
+async def rx_read(dut, sm, n):
+    """RX_READ: komut + 4n dummy byte. Veri komut byte'inda baslar:
+    s[0..3] = 1. word (b3..b0), s[4..7] = 2. word ...
+    (s[4n], son dummy'de bakilan ama hic gonderilmeyen word'un b3'u: kullanilmaz.)"""
+    s = await frame(dut, [0x30 | sm] + [0] * (4 * n))
+    return [int.from_bytes(bytes(s[4 * i:4 * i + 4]), "big") for i in range(n)]
+
+
+async def rx_fifo_model(dut, sm, q, junk=0xBAD0BAD0):
+    """SM 'sm'nin RX FIFO'su (FWFT). q: deque, test icinden de bakilabilir.
+    Bosken cikista cop (junk) var: gercek FIFO'da da bos mem okunur (X)."""
+    others = ((1 << NSM) - 1) & ~(1 << sm)          # diger FIFO'lar bos
+    while True:
+        dut.rx_rdata.value = (q[0] if q else junk) << (32 * sm)
+        dut.rx_empty.value = others | ((0 if q else 1) << sm)
+        await RisingEdge(dut.clk)
+        await ReadOnly()
+        if (int(dut.rx_pop.value) >> sm) & 1:
+            assert q, "Bos FIFO'dan pop!"
+            q.popleft()
+        await FallingEdge(dut.clk)
 
 
 def cfg(dut, name, n):
@@ -190,8 +226,95 @@ async def test_invalid_ignored(dut):
     await reg_write(dut, 0x30, 0xFFFFFFFF)                  # tanimsiz register
     await reg_write(dut, 0x18, 0xFFFFFFFF)                  # SM4_CLKDIV yok
 
-    assert log == {"imem": [], "push": [], "clr": []}, log
+    assert log == {"imem": [], "push": [], "clr": [], "pop": [], "rclr": []}, log
     assert int(dut.cfg_clkdiv.value) == 0
     assert int(dut.cfg_pinctrl.value) == 0
     assert int(dut.sm_en.value) == 0
     assert await reg_read(dut, 0x30) == 0
+
+
+# ------------------------------------------------------------------
+# ISA v1: RX tarafi
+# ------------------------------------------------------------------
+@cocotb.test()
+async def test_status_rx_bits(dut):
+    """STATUS [15:12] rx_empty, [19:16] rx_full, [23:20] rx_overflow."""
+    await setup(dut)
+    dut.rx_empty.value = 0b1010
+    dut.rx_full.value = 0b0101
+    dut.rx_overflow.value = 0b0011
+    await FallingEdge(dut.clk)
+    assert await reg_read(dut, 0x01) == 0x35A000
+
+
+@cocotb.test()
+async def test_status_w1c_rx(dut):
+    """STATUS'a yazma: [11:8] TX, [23:20] RX overflow'larini ayri ayri temizler."""
+    log = await setup(dut)
+    await reg_write(dut, 0x01, 0x00A00300)
+    assert log["clr"] == [0b0011], log["clr"]
+    assert log["rclr"] == [0b1010], log["rclr"]
+
+    log["clr"].clear()
+    log["rclr"].clear()
+    await reg_write(dut, 0x01, 0x00100000)            # sadece RX SM0
+    assert log["clr"] == [], log["clr"]
+    assert log["rclr"] == [0b0001], log["rclr"]
+
+
+@cocotb.test()
+async def test_rx_read_words(dut):
+    """SM2'de 3 word: RX_READ hepsini MSB once dondurur, tam 3 pop."""
+    log = await setup(dut)
+    words = [0x11223344, 0xA5A50001, 0xDEADBEEF]
+    q = deque(words)
+    cocotb.start_soon(rx_fifo_model(dut, 2, q))
+
+    got = await rx_read(dut, 2, 3)
+    assert got == words, [hex(w) for w in got]
+    assert log["pop"] == [0b0100] * 3, log["pop"]
+    assert not q
+
+
+@cocotb.test()
+async def test_rx_read_exact_boundary(dut):
+    """Commit point: tam N word okununca N+1. word'e sadece bakilir, pop edilmez.
+    Bir sonraki RX_READ onu kayipsiz alir."""
+    log = await setup(dut)
+    words = [0x01010101, 0x02020202, 0x03030303]
+    q = deque(words)
+    cocotb.start_soon(rx_fifo_model(dut, 0, q))
+
+    assert await rx_read(dut, 0, 2) == words[:2]
+    assert len(log["pop"]) == 2, log["pop"]
+    assert list(q) == words[2:], "3. word kaybolmamaliydi"
+
+    assert await rx_read(dut, 0, 1) == words[2:]
+    assert len(log["pop"]) == 3, log["pop"]
+    assert not q
+
+
+@cocotb.test()
+async def test_rx_read_overread(dut):
+    """1 word varken 2 okunursa: ikincisi 0 (cop degil), sadece 1 pop."""
+    log = await setup(dut)
+    q = deque([0xCAFEF00D])
+    cocotb.start_soon(rx_fifo_model(dut, 1, q))
+
+    got = await rx_read(dut, 1, 2)
+    assert got == [0xCAFEF00D, 0], [hex(w) for w in got]
+    assert log["pop"] == [0b0010], log["pop"]
+
+
+@cocotb.test()
+async def test_rx_read_invalid_sm(dut):
+    """0x34..0x3F (SM4+ yok): frame yok sayilir, MISO 0, pop yok."""
+    log = await setup(dut)
+    q = deque([0x12345678])
+    cocotb.start_soon(rx_fifo_model(dut, 0, q))
+
+    for cmd in (0x34, 0x3F):
+        s = await frame(dut, [cmd, 0, 0, 0, 0])
+        assert s == [0] * 5, s
+    assert log["pop"] == [], log["pop"]
+    assert list(q) == [0x12345678]
