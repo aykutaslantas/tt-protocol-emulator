@@ -296,7 +296,8 @@ async def test_uart_loopback(dut):
     await load_program(dut, UART_RX_PROG + tx_prog)
 
     PIN = 8
-    await configure(dut, clkdivs=[pack_clkdiv(1)] * NSM,
+    # Bit basina 16 clock: TX 8 tick/bit (clkdiv 2), RX 16 tick/bit (clkdiv 1)
+    await configure(dut, clkdivs=[pack_clkdiv(2), pack_clkdiv(1), pack_clkdiv(1), pack_clkdiv(1)],
                     pinctrls=[pack_pinctrl_v1(out_base=PIN, set_base=PIN, start_addr=tx_start),
                               pack_pinctrl_v1(out_count=0, set_count=0, start_addr=0,
                                               in_base=PIN, jmp_pin=PIN, in_shiftdir=0),

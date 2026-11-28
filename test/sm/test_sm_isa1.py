@@ -18,7 +18,7 @@ from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 from protoemu import (NOP, SET_PINS, SET_X, OUT_PINDIRS, PULL, JMP, COND_PIN,
                       WAIT, WAIT_GPIO, WAIT_PIN, IN_PINS, IN_X, IN_NULL, PUSH,
-                      SET_PINDIRS, UART_RX_PROG)
+                      SET_PINDIRS, UART_RX_PROG, UART_RX_TICKS_PER_BIT)
 
 
 # ------------------------------------------------------------------
@@ -233,8 +233,8 @@ async def uart_send(dut, b, pin, byte, bit_cycles, stop=1):
 @cocotb.test()
 async def test_uart_rx(dut):
     """UART RX programi: rastgele byte'lar, +-%3 baud hatasi ve framing hatasi."""
-    RX_PIN, CLKDIV = 6, 4
-    NOMINAL = 8 * CLKDIV                       # 32 clock / bit
+    RX_PIN, CLKDIV = 6, 2
+    NOMINAL = UART_RX_TICKS_PER_BIT * CLKDIV   # 32 clock / bit
 
     for err in (0.0, -0.03, +0.03):
         bit_cycles = round(NOMINAL * (1 + err))
@@ -263,3 +263,39 @@ async def test_uart_rx(dut):
     got = [(p >> 24) & 0xFF for p in b.pushes]
 
     assert got == [0xA7], f"framing: {bytes(got).hex()}"
+
+
+async def uart_send_stream(dut, b, pin, data, bit_cycles):
+    """Byte'lari araya bosluk koymadan gonder (FTDI gibi). bit_cycles kesirli olabilir:
+    bit sinirlari toplam sureden yuvarlanir, yuvarlama hatasi birikmez."""
+    t, now = 0.0, 0
+    for byte in data:
+        for bit in [0] + [(byte >> i) & 1 for i in range(8)] + [1]:
+            b.set_pin(pin, bit)
+            t += bit_cycles
+            n = round(t) - now
+            await ClockCycles(dut.clk, n, rising=False)
+            now += n
+    b.set_pin(pin, 1)
+
+
+@cocotb.test()
+async def test_uart_rx_back_to_back(dut):
+    """UART RX, bitisik byte'lar (araya bosluk yok) ve +-%3 baud hatasi.
+    Regresyon: eski program (stop @ 9.5 bit, JMP 0 ile donus) burada hizli vericide
+    bir sonraki start bitini gec goruyordu."""
+    RX_PIN, CLKDIV = 6, 8                      # 128 clock / bit: ince zaman cozunurlugu
+    NOMINAL = UART_RX_TICKS_PER_BIT * CLKDIV
+
+    for err in (-0.03, 0.0, +0.03):
+        b = await setup(dut, UART_RX_PROG, pins_init=1 << RX_PIN,
+                        clkdiv_int=CLKDIV, in_base=RX_PIN, jmp_pin=RX_PIN, in_shiftdir=0)
+        await ClockCycles(dut.clk, 3 * NOMINAL + random.randrange(NOMINAL), rising=False)
+
+        data = [random.randrange(256) for _ in range(32)]
+        await uart_send_stream(dut, b, RX_PIN, data, NOMINAL * (1 + err))
+        await ClockCycles(dut.clk, 2 * NOMINAL, rising=False)
+
+        got = [(p >> 24) & 0xFF for p in b.pushes]
+        dut._log.info(f"bitisik, hata {err:+.0%}: {bytes(got).hex()}")
+        assert got == data, f"bitisik, hata {err:+.0%}: {bytes(got).hex()} != {bytes(data).hex()}"

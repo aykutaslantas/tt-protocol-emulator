@@ -136,8 +136,8 @@ async def test_uart_loopback_via_spi(dut):
     PIN = 8                                                 # uio[0] = SM pin 8
     tx_prog, tx_start = uart_tx_with_oe(base=len(UART_RX_PROG))
     await host.imem_write(0, UART_RX_PROG + tx_prog)        # RX 0'da, TX arkasinda
-    await host.reg_write(REG_CLKDIV(0), pack_clkdiv(4))
-    await host.reg_write(REG_CLKDIV(1), pack_clkdiv(4))
+    await host.reg_write(REG_CLKDIV(0), pack_clkdiv(4))    # TX: 8 tick/bit -> 32 cycle/bit
+    await host.reg_write(REG_CLKDIV(1), pack_clkdiv(2))    # RX: 16 tick/bit -> 32 cycle/bit
     await host.reg_write(REG_PINCTRL(0), pack_pinctrl_v1(out_base=PIN, set_base=PIN,
                                                          start_addr=tx_start))
     await host.reg_write(REG_PINCTRL(1), pack_pinctrl_v1(out_count=0, set_count=0,
