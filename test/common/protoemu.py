@@ -163,3 +163,25 @@ def pack_pinctrl_v1(out_base=0, out_count=1, set_base=0, set_count=1, shiftdir=0
             | ((in_base & 0xF) << 23)
             | ((jmp_pin & 0xF) << 27)
             | ((in_shiftdir & 0x1) << 31))
+
+
+# ======================================================================
+# Program yerlesimi (assembler/linker gelene kadar elle)
+# ======================================================================
+def relocate(prog, base):
+    """Programi imem'de 'base' adresine tasimak icin JMP adreslerini kaydir.
+    (Assembler gelince bunu label/adres cozumu yapacak.)"""
+    out = []
+    for w in prog:
+        if (w >> 12) == 0x0:                      # JMP: [5:0] adres
+            w = (w & ~0x3F) | ((w + base) & 0x3F)
+        out.append(w)
+    return out
+
+
+def uart_tx_with_oe(base=0):
+    """UART_PROG + pindirs prologu. ISA v1'de pindirs reset'te 0 (high-Z), bu yuzden
+    SM prologdan baslar: once hatti idle (1) yap, SONRA surmeye basla (glitch olmasin),
+    sonra programa atla. Donus: (program, start_addr)."""
+    prog = relocate(UART_PROG, base) + [SET_PINS(1), SET_PINDIRS(1), JMP(base)]
+    return prog, base + len(UART_PROG)

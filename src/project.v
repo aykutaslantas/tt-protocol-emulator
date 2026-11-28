@@ -4,13 +4,16 @@
  *
  * Protocol Emulator: 4 programlanabilir state machine (PIO benzeri), SPI ile yonetilir.
  *
- *   RP2350 --SPI--> spi_slave --byte--> host_ctrl --> core (4 SM + imem + TX FIFO) --> pinler
+ *   RP2350 --SPI--> spi_slave --byte--> host_ctrl <--> core (4 SM + imem + TX/RX FIFO) <--> pinler
  *
  * Pinler:
  *   ui_in[4]  SPI CS_n      ui_in[5]  SPI SCK      ui_in[6]  SPI MOSI
- *   uo_out[7] SPI MISO      uo_out[6:0] SM pin 0..6
- *   uio[7:0]  SM pin 8..15  (yon: uio_oe = pins_driven, reset sirasinda hepsi input)
- *   SM pin 7 fiziksel pine bagli degil (uo_out[7] MISO'ya ayrildi).
+ *   uo_out[7] SPI MISO      uo_out[6:0] SM pin 0..6 (cikis)
+ *   uio[7:0]  SM pin 8..15  (cikis + giris; yon: uio_oe = pins_driven, reset sirasinda hepsi input)
+ *   SM pin 7 cikisi fiziksel pine bagli degil (uo_out[7] MISO'ya ayrildi).
+ *
+ * SM girisleri (pins_in, 2-FF senkronize, 2 cycle gecikme):
+ *   [3:0] = ui_in[3:0], [7] = ui_in[7], [6:4] = 0, [15:8] = uio_in
  */
 
 `default_nettype none
@@ -40,6 +43,20 @@ module tt_um_aykutaslantas_protoemu (
   wire rst_n_s = rst_ff2;
 
   // ---------------------------------------------------------------
+  // Input synchronizer: SM'lerin okudugu pinler de asenkron.
+  // Cipin girisinde BIR KEZ senkronize edilir, butun SM'ler ayni pins_in'i gorur.
+  // SPI pinleri (ui_in[6:4]) burada yok: spi_slave'in kendi synchronizer'i var.
+  // Reset'siz: deger 2 cycle'da kendiliginden oturur.
+  // ---------------------------------------------------------------
+  wire [15:0] pins_raw = {uio_in, ui_in[7], 3'b000, ui_in[3:0]};
+  reg  [15:0] pins_ff1, pins_ff2;
+  always @(posedge clk) begin
+    pins_ff1 <= pins_raw;
+    pins_ff2 <= pins_ff1;
+  end
+  wire [15:0] pins_in = pins_ff2;
+
+  // ---------------------------------------------------------------
   // Baglanti kablolari
   // ---------------------------------------------------------------
   // spi_slave <-> host_ctrl
@@ -60,6 +77,12 @@ module tt_um_aykutaslantas_protoemu (
   wire [NSM-1:0]   tx_full;
   wire [NSM-1:0]   tx_empty;
   wire [NSM-1:0]   tx_overflow;
+  wire [NSM-1:0]   rx_pop;
+  wire [NSM*32-1:0] rx_rdata;
+  wire [NSM-1:0]   rx_empty;
+  wire [NSM-1:0]   rx_full;
+  wire [NSM-1:0]   rx_overflow;
+  wire [NSM-1:0]   rx_clear_ovf;
   wire [NSM-1:0]   sm_en;
   wire [NSM*32-1:0] cfg_clkdiv;
   wire [NSM*32-1:0] cfg_pinctrl;
@@ -103,6 +126,12 @@ module tt_um_aykutaslantas_protoemu (
       .tx_full     (tx_full),
       .tx_empty    (tx_empty),
       .tx_overflow (tx_overflow),
+      .rx_pop      (rx_pop),
+      .rx_clear_ovf(rx_clear_ovf),
+      .rx_rdata    (rx_rdata),
+      .rx_empty    (rx_empty),
+      .rx_full     (rx_full),
+      .rx_overflow (rx_overflow),
       .sm_en       (sm_en),
       .cfg_clkdiv  (cfg_clkdiv),
       .cfg_pinctrl (cfg_pinctrl)
@@ -122,9 +151,16 @@ module tt_um_aykutaslantas_protoemu (
       .tx_empty    (tx_empty),
       .tx_overflow (tx_overflow),
       .tx_clear_ovf(tx_clear_ovf),
+      .rx_pop      (rx_pop),
+      .rx_rdata    (rx_rdata),
+      .rx_full     (rx_full),
+      .rx_empty    (rx_empty),
+      .rx_overflow (rx_overflow),
+      .rx_clear_ovf(rx_clear_ovf),
       .sm_en       (sm_en),
       .cfg_clkdiv  (cfg_clkdiv),
       .cfg_pinctrl (cfg_pinctrl),
+      .pins_in     (pins_in),
       .pins_out    (pins_out),
       .pins_driven (pins_driven)
   );
@@ -140,7 +176,6 @@ module tt_um_aykutaslantas_protoemu (
   assign uio_oe  = rst_n ? pins_driven[15:8] : 8'h00;
 
   // Kullanilmayan sinyaller
-  wire _unused = &{ena, ui_in[7], ui_in[3:0], uio_in, frame_start,
-                   pins_out[7], pins_driven[7:0], 1'b0};
+  wire _unused = &{ena, frame_start, pins_out[7], pins_driven[7:0], 1'b0};
 
 endmodule

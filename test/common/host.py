@@ -19,6 +19,7 @@ CMD_REG_WRITE = 0x02
 CMD_REG_READ = 0x03
 CMD_TX_BYTES = 0x10            # | sm
 CMD_TX_WORDS = 0x20            # | sm
+CMD_RX_READ = 0x30             # | sm
 
 # Register map
 REG_CTRL = 0x00
@@ -31,6 +32,31 @@ def REG_CLKDIV(n):
 
 def REG_PINCTRL(n):
     return 0x11 + 2 * n
+
+
+# STATUS alanlari (SM basina 1 bit)
+def tx_full(status, sm):
+    return (status >> (0 + sm)) & 1
+
+
+def tx_empty(status, sm):
+    return (status >> (4 + sm)) & 1
+
+
+def tx_overflow(status, sm):
+    return (status >> (8 + sm)) & 1
+
+
+def rx_empty(status, sm):
+    return (status >> (12 + sm)) & 1
+
+
+def rx_full(status, sm):
+    return (status >> (16 + sm)) & 1
+
+
+def rx_overflow(status, sm):
+    return (status >> (20 + sm)) & 1
 
 
 class ProtoEmuHost:
@@ -96,3 +122,10 @@ class ProtoEmuHost:
         for w in words:
             data += list(w.to_bytes(4, "big"))
         await self.xfer(data)
+
+    async def rx_read(self, sm, n=1):
+        """SM'in RX FIFO'sundan n word oku. Adres byte'i yok, veri komuttan hemen
+        sonra baslar: rx[0] komut sirasinda (anlamsiz), rx[1..4] 1. word, rx[5..8] 2. ...
+        FIFO'dakinden fazla okunursa fazlasi 0 doner; once STATUS'a bakin (rx_empty)."""
+        rx = await self.xfer([CMD_RX_READ | sm] + [0] * (4 * n))
+        return [int.from_bytes(bytes(rx[1 + 4 * i:5 + 4 * i]), "big") for i in range(n)]
