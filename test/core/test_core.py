@@ -14,8 +14,8 @@ from cocotb.triggers import ClockCycles, FallingEdge
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))
 
 from protoemu import (IN_X, JMP, PUSH, SET_PINDIRS, SET_PINS, SET_X,  # noqa: E402
-                      UART_PROG, UART_RX_PROG, pack_clkdiv, pack_pinctrl_v1,
-                      uart_receive)
+                      UART_RX_PROG, pack_clkdiv, pack_pinctrl_v1,
+                      uart_receive, uart_tx_with_oe)
 
 NSM = 4
 
@@ -23,24 +23,6 @@ NSM = 4
 # ======================================================================
 # Program yardimcilari
 # ======================================================================
-def relocate(prog, base):
-    """Programi imem'de 'base' adresine tasimak icin JMP adreslerini kaydir.
-    (Bunu ileride assembler/linker yapacak.)"""
-    out = []
-    for w in prog:
-        if (w >> 12) == 0x0:                      # JMP: [5:0] adres
-            w = (w & ~0x3F) | ((w + base) & 0x3F)
-        out.append(w)
-    return out
-
-
-# ISA v1'de pindirs reset'te 0 (high-Z): pin surmek icin program once pindirs'i acmali.
-# UART_PROG'un arkasina bir "prolog" ekliyoruz, SM buradan baslar:
-#   once hatti idle (1) yap, SONRA surmeye basla (glitch olmasin), sonra programa atla.
-def uart_tx_with_oe(base=0):
-    prog = relocate(UART_PROG, base) + [SET_PINS(1), SET_PINDIRS(1), JMP(base)]
-    start = base + len(UART_PROG)
-    return prog, start
 
 
 UART_PROG_OE, OE_START = uart_tx_with_oe(0)
