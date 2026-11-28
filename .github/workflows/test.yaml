@@ -1,8 +1,23 @@
 name: test
-on: [push, workflow_dispatch]
+on:
+  # Run when the RTL, the tests or this workflow change.
+  push:
+    paths:
+      - 'src/**'
+      - 'test/**'
+      - '.github/workflows/test.yaml'
+  workflow_dispatch:
+
+# A newer push to the same branch cancels the older run. Never on main:
+# every commit on main keeps its own test result.
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15       # a hung simulation fails fast instead of running for 6 hours
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
@@ -46,3 +61,52 @@ jobs:
             test/tb.fst
             test/results.xml
             test/output/*
+
+  # Unit tests: one job per module directory under test/, run in parallel.
+  unit-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false        # one failing module must not cancel the others
+      matrix:
+        module: [fifo, imem, sm, core, spi_slave, host_ctrl]
+    name: unit (${{ matrix.module }})
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Install iverilog
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y iverilog
+
+      - name: Setup python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install Python packages
+        shell: bash
+        run: pip install -r test/requirements.txt
+
+      - name: Run unit tests
+        working-directory: test/${{ matrix.module }}
+        run: |
+          make clean
+          make
+          # make will return success even if the tests fail, so check results.xml for failed tests
+          python -m cocotb_tools.check_results results.xml
+
+      - name: Test Summary
+        uses: test-summary/action@v2.4
+        with:
+          paths: "test/${{ matrix.module }}/results.xml"
+        if: always()
+
+      - name: Upload test results
+        if: success() || failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: unit-results-${{ matrix.module }}
+          path: test/${{ matrix.module }}/results.xml
