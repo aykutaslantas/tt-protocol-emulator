@@ -1,6 +1,12 @@
 /*
- * core.v - NSM adet state machine + paylasilan instruction memory + TX FIFO'lar
- * Pin birlestirme: her pinin degerini, o pini grubunda tutan en buyuk numarali SM belirler.
+ * core.v - NSM adet state machine + paylasilan instruction memory + TX/RX FIFO'lar (ISA v1)
+ *
+ *   - Her SM'in bir TX FIFO'su (host -> SM) ve bir RX FIFO'su (SM -> host) var.
+ *   - Tum SM'ler ayni pins_in'i gorur (senkronizasyon project.v'de yapilir).
+ *   - Pin birlestirme: bir pinin degerini, o pini SUREN (pins_oe = 1) en buyuk
+ *     numarali SM belirler. Kimse surmuyorsa pin degeri 0, pins_driven 0.
+ *   - pins_out ve pins_driven flop'tan cikar (registered output).
+ *
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -12,12 +18,12 @@ module core #(
     input  wire              clk,
     input  wire              rst_n,
 
-    // Instruction memory yazma (spi_host)
+    // Instruction memory yazma (host_ctrl)
     input  wire              imem_we,
     input  wire [5:0]        imem_waddr,
     input  wire [15:0]       imem_wdata,
 
-    // TX FIFO'lar: tek veri bus'i, tx_push hangi FIFO'ya yazilacagini secer
+    // TX FIFO'lar (host -> SM): tek veri bus'i, tx_push hangi FIFO'ya yazilacagini secer
     input  wire [NSM-1:0]    tx_push,
     input  wire [31:0]       tx_push_data,
     output wire [NSM-1:0]    tx_full,
@@ -25,25 +31,36 @@ module core #(
     output wire [NSM-1:0]    tx_overflow,
     input  wire [NSM-1:0]    tx_clear_ovf,
 
+    // RX FIFO'lar (SM -> host): FWFT, SM i'nin siradaki word'u rx_rdata[i*32 +: 32]
+    input  wire [NSM-1:0]    rx_pop,
+    output wire [NSM*32-1:0] rx_rdata,
+    output wire [NSM-1:0]    rx_full,
+    output wire [NSM-1:0]    rx_empty,
+    output wire [NSM-1:0]    rx_overflow,
+    input  wire [NSM-1:0]    rx_clear_ovf,
+
     // Kontrol ve config (SM i: [i*32 +: 32])
     input  wire [NSM-1:0]    sm_en,
     input  wire [NSM*32-1:0] cfg_clkdiv,    // [31:16] int, [15:8] frac
     input  wire [NSM*32-1:0] cfg_pinctrl,   // [3:0] out_base, [8:4] out_count,
                                             // [12:9] set_base, [15:13] set_count,
-                                            // [16] shiftdir, [22:17] start_addr
+                                            // [16] out_shiftdir, [22:17] start_addr,
+                                            // [26:23] in_base, [30:27] jmp_pin,
+                                            // [31] in_shiftdir
 
     // Pinler
-    output reg  [15:0]       pins_out,
-    output reg  [15:0]       pins_driven
+    input  wire [15:0]       pins_in,       // senkronize edilmis girisler (project.v)
+    output reg  [15:0]       pins_out,      // registered
+    output reg  [15:0]       pins_driven    // registered: 1 = bu pin suruluyor
 );
 
-  // ISA v0: JMP adres alani 6 bit -> memory 64 word ile sabit
+  // JMP adres alani 6 bit -> memory 64 word ile sabit
   localparam integer AW = 6;
 
   wire [NSM*AW-1:0] pcs;
   wire [NSM*16-1:0] instrs;
   wire [NSM*16-1:0] sm_pins;
-  wire [NSM*16-1:0] sm_masks;
+  wire [NSM*16-1:0] sm_oes;
 
   // ---------------------------------------------------------------
   // Paylasilan instruction memory
@@ -62,7 +79,7 @@ module core #(
   );
 
   // ---------------------------------------------------------------
-  // Her SM icin: bir TX FIFO + bir SM
+  // Her SM icin: TX FIFO + SM + RX FIFO
   // ---------------------------------------------------------------
   genvar i;
   generate
@@ -70,9 +87,15 @@ module core #(
       wire [31:0] clkdiv  = cfg_clkdiv [i*32 +: 32];
       wire [31:0] pinctrl = cfg_pinctrl[i*32 +: 32];
 
-      wire [31:0] fifo_data;
-      wire        fifo_empty;
-      wire        fifo_pop;
+      // TX FIFO -> SM
+      wire [31:0] txf_data;
+      wire        txf_empty;
+      wire        txf_pop;
+
+      // SM -> RX FIFO
+      wire [31:0] rxf_data;
+      wire        rxf_push;
+      wire        rxf_full;
 
       fifo #(
           .WIDTH(32),
@@ -83,12 +106,30 @@ module core #(
           .push          (tx_push[i]),
           .push_data     (tx_push_data),
           .full          (tx_full[i]),
-          .pop           (fifo_pop),
-          .pop_data      (fifo_data),
-          .empty         (fifo_empty),
+          .pop           (txf_pop),
+          .pop_data      (txf_data),
+          .empty         (txf_empty),
           .overflow      (tx_overflow[i]),
           .clear_overflow(tx_clear_ovf[i])
       );
+      assign tx_empty[i] = txf_empty;
+
+      fifo #(
+          .WIDTH(32),
+          .DEPTH(4)
+      ) u_rxf (
+          .clk           (clk),
+          .rst_n         (rst_n),
+          .push          (rxf_push),
+          .push_data     (rxf_data),
+          .full          (rxf_full),
+          .pop           (rx_pop[i]),
+          .pop_data      (rx_rdata[i*32 +: 32]),
+          .empty         (rx_empty[i]),
+          .overflow      (rx_overflow[i]),
+          .clear_overflow(rx_clear_ovf[i])
+      );
+      assign rx_full[i] = rxf_full;
 
       sm u_sm (
           .clk         (clk),
@@ -102,31 +143,57 @@ module core #(
           .set_count   (pinctrl[15:13]),
           .out_shiftdir(pinctrl[16]),
           .start_addr  (pinctrl[22:17]),
+          .in_base     (pinctrl[26:23]),
+          .in_shiftdir (pinctrl[31]),
+          .jmp_pin     (pinctrl[30:27]),
           .pc_o        (pcs[i*AW +: AW]),
           .instr       (instrs[i*16 +: 16]),
-          .tx_data     (fifo_data),
-          .tx_empty    (fifo_empty),
-          .tx_pop      (fifo_pop),
-          .pins_out    (sm_pins [i*16 +: 16]),
-          .pins_mask   (sm_masks[i*16 +: 16])
+          .tx_data     (txf_data),
+          .tx_empty    (txf_empty),
+          .tx_pop      (txf_pop),
+          .rx_data     (rxf_data),
+          .rx_full     (rxf_full),
+          .rx_push     (rxf_push),
+          .pins_in     (pins_in),
+          .pins_out    (sm_pins[i*16 +: 16]),
+          .pins_mask   (),                    // ISA v1'de kullanilmiyor (pins_oe yeterli)
+          .pins_oe     (sm_oes [i*16 +: 16])
       );
-	assign tx_empty[i] = fifo_empty;
     end
   endgenerate
 
   // ---------------------------------------------------------------
-  // Pin birlestirme: dongu kucukten buyuge gider, sonraki (buyuk numarali)
-  // SM ayni pini isterse oncekinin degerini ezer.
+  // Pin birlestirme (kombinasyonel): dongu kucukten buyuge gider; bir pini
+  // suren sonraki (buyuk numarali) SM, oncekinin degerini ezer.
+  // Pini grubunda tutup SURMEYEN SM (pindirs = 0) hicbir seyi ezmez.
   // ---------------------------------------------------------------
+  reg [15:0] merged_val;
+  reg [15:0] merged_oe;
   integer k;
   always @(*) begin
-    pins_out    = 16'd0;
-    pins_driven = 16'd0;
+    merged_val = 16'd0;
+    merged_oe  = 16'd0;
     for (k = 0; k < NSM; k = k + 1) begin
-      pins_out    = (pins_out & ~sm_masks[k*16 +: 16])
-                  | (sm_pins[k*16 +: 16] & sm_masks[k*16 +: 16]);
-      pins_driven = pins_driven | sm_masks[k*16 +: 16];
+      merged_val = (merged_val & ~sm_oes[k*16 +: 16])
+                 | (sm_pins[k*16 +: 16] & sm_oes[k*16 +: 16]);
+      merged_oe  = merged_oe | sm_oes[k*16 +: 16];
+    end
+  end
+
+  // ---------------------------------------------------------------
+  // Registered output: pad'lere giden degerler flop'tan cikar
+  // (glitch yok, pad'e giden yol kisa ve her build'de ayni)
+  // ---------------------------------------------------------------
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      pins_out    <= 16'd0;
+      pins_driven <= 16'd0;
+    end else begin
+      pins_out    <= merged_val;
+      pins_driven <= merged_oe;
     end
   end
 
 endmodule
+
+`default_nettype wire

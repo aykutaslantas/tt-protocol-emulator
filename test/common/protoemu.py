@@ -100,3 +100,66 @@ async def uart_receive(clk, get_bit, bit_cycles, n):
     for _ in range(n):
         out.append(await uart_receive_byte(clk, get_bit, bit_cycles))
     return bytes(out)
+
+
+
+# ======================================================================
+# ISA v1 eklemeleri (protoemu.py'nin SONUNA eklenecek)
+# ======================================================================
+OP_WAIT, OP_IN = 0x1, 0x2
+DEST_PINDIRS = 0b100
+SRC_PINS, SRC_X, SRC_NULL = 0b000, 0b001, 0b011
+COND_PIN = 0b11
+WAIT_GPIO, WAIT_PIN = 0b00, 0b01      # mutlak pin / in_base'e gore
+
+
+def WAIT(level, idx, src=WAIT_PIN, d=0):
+    return _enc(OP_WAIT, d, ((level & 1) << 7) | ((src & 0x3) << 5) | (idx & 0xF))
+
+
+def IN_PINS(n, d=0):
+    return _enc(OP_IN, d, (SRC_PINS << 5) | (n & 0x1F))
+
+
+def IN_X(n, d=0):
+    return _enc(OP_IN, d, (SRC_X << 5) | (n & 0x1F))
+
+
+def IN_NULL(n, d=0):
+    return _enc(OP_IN, d, (SRC_NULL << 5) | (n & 0x1F))
+
+
+def PUSH(d=0, block=0):
+    return _enc(OP_PULL, d, 0x80 | ((block & 1) << 6))
+
+
+def SET_PINDIRS(v, d=0):
+    return _enc(OP_SET, d, (DEST_PINDIRS << 5) | (v & 0x1F))
+
+
+def OUT_PINDIRS(n, d=0):
+    return _enc(OP_OUT, d, (DEST_PINDIRS << 5) | (n & 0x1F))
+
+
+# UART RX (8N1), bit basina 8 tick. in_base = jmp_pin = RX pini, in_shiftdir = 0.
+# Alinan byte ISR[31:24]'te (host: word >> 24). Stop biti 0 ise (framing hatasi) push yok.
+UART_RX_PROG = [
+    WAIT(0, 0),              # 0: start bitinin dusen kenarini bekle
+    SET_X(7, d=10),          # 1: 1.5 bit bekle -> ilk bitin ortasi (1 + 1 + 10 = 12 tick)
+    IN_PINS(1),              # 2: bitloop: bitin ortasinda ornekle
+    JMP(2, COND_XDEC, d=6),  # 3: 8 bit, aralari tam 8 tick
+    JMP(7, COND_PIN),        # 4: stop biti 1 ise -> good
+    WAIT(1, 0),              # 5: framing hatasi: hat bosa donene kadar bekle
+    JMP(0),                  # 6
+    PUSH(block=0),           # 7: good: byte -> RX FIFO
+    JMP(0),                  # 8
+]
+
+
+def pack_pinctrl_v1(out_base=0, out_count=1, set_base=0, set_count=1, shiftdir=0,
+                    start_addr=0, in_base=0, jmp_pin=0, in_shiftdir=0):
+    """PINCTRL, ISA v1 alanlariyla: [26:23] in_base, [30:27] jmp_pin, [31] in_shiftdir."""
+    return (pack_pinctrl(out_base, out_count, set_base, set_count, shiftdir, start_addr)
+            | ((in_base & 0xF) << 23)
+            | ((jmp_pin & 0xF) << 27)
+            | ((in_shiftdir & 0x1) << 31))

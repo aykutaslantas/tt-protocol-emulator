@@ -1,7 +1,22 @@
 /*
- * sm.v - Protocol emulator state machine (ISA v0)
- * Instruction'lar: JMP, OUT, PULL, SET. Diger opcode'lar NOP.
+ * sm.v - Protocol emulator state machine (ISA v1)
  * SPDX-License-Identifier: Apache-2.0
+ *
+ * Instruction (16 bit): [15:12] opcode, [11:8] delay, [7:0] operand
+ *   0x0 JMP   [7:6] kosul: 00 her zaman, 01 x!=0 (x--), 10 x==0, 11 pins_in[jmp_pin]
+ *             [5:0] adres
+ *   0x1 WAIT  [7] beklenen seviye, [6:5] kaynak: 00 mutlak pin, 01 in_base'e gore
+ *             [3:0] pin no. Kosul saglanana kadar stall.
+ *   0x2 IN    [7:5] kaynak: 000 pinler (in_base'ten), 001 x, 011 sifirlar
+ *             [4:0] bit sayisi (0 = 32). Bitler ISR'a kayar.
+ *   0x3 OUT   [7:5] hedef: 000 pinler, 001 x, 100 pindirs; [4:0] bit sayisi (0 = 32)
+ *   0x4 PULL  [7]=0, [6] block: TX FIFO -> OSR (bos ve block=0 ise OSR <= x)
+ *       PUSH  [7]=1, [6] block: ISR -> RX FIFO, ISR <= 0
+ *             (dolu ve block=0 ise push yine verilir: FIFO veriyi atar, overflow kalkar)
+ *   0x7 SET   [7:5] hedef: 000 pinler, 001 x, 100 pindirs; [4:0] sabit
+ *   Diger opcode'lar: NOP (rezerve).
+ *
+ * Her instruction 1 tick + delay tick surer (stall haric).
  */
 
 `default_nettype none
@@ -11,7 +26,7 @@ module sm (
     input  wire        rst_n,
     input  wire        en,
 
-    // Config (ileride SPI'dan yazilan register'lara baglanacak)
+    // Config (PINCTRL / CLKDIV register'larindan)
     input  wire [15:0] clkdiv_int,    // tick periyodunun tam kismi
     input  wire [7:0]  clkdiv_frac,   // kesirli kisim (/256)
     input  wire [3:0]  out_base,      // OUT grubunun ilk pini
@@ -20,24 +35,36 @@ module sm (
     input  wire [2:0]  set_count,     // SET grubunda kac pin (0..5)
     input  wire        out_shiftdir,  // 0: saga (LSB once), 1: sola (MSB once)
     input  wire [5:0]  start_addr,    // en=0 iken PC'nin bekledigi adres
+    input  wire [3:0]  in_base,       // IN ve WAIT(goreli) icin "pin 0"
+    input  wire        in_shiftdir,   // 0: saga (yeni bitler ustten), 1: sola (alttan)
+    input  wire [3:0]  jmp_pin,       // JMP PIN'in baktigi pin (mutlak)
 
     // Instruction memory
     output wire [5:0]  pc_o,
     input  wire [15:0] instr,
 
-    // TX FIFO
+    // TX FIFO (host -> SM)
     input  wire [31:0] tx_data,
     input  wire        tx_empty,
     output wire        tx_pop,
 
+    // RX FIFO (SM -> host)
+    output wire [31:0] rx_data,
+    input  wire        rx_full,
+    output wire        rx_push,
+
     // Pinler
+    input  wire [15:0] pins_in,       // senkronize edilmis girisler
     output wire [15:0] pins_out,
-    output wire [15:0] pins_mask
+    output wire [15:0] pins_mask,     // bu SM'in gruplarindaki pinler
+    output wire [15:0] pins_oe        // pindirs & mask: suren pinler
 );
 
   localparam [3:0] OP_JMP  = 4'h0,
+                   OP_WAIT = 4'h1,
+                   OP_IN   = 4'h2,
                    OP_OUT  = 4'h3,
-                   OP_PULL = 4'h4,
+                   OP_PULL = 4'h4,   // PULL ve PUSH, bit7 ile ayrilir
                    OP_SET  = 4'h7;
 
   // ---------------------------------------------------------------
@@ -71,11 +98,15 @@ module sm (
   // ---------------------------------------------------------------
   wire [3:0] opcode   = instr[15:12];
   wire [3:0] delay    = instr[11:8];
-  wire [2:0] dest     = instr[7:5];   // SET/OUT hedefi
-  wire [4:0] imm5     = instr[4:0];   // SET: sabit, OUT: bit sayisi
+  wire [2:0] dest     = instr[7:5];   // SET/OUT hedefi, IN kaynagi
+  wire [4:0] imm5     = instr[4:0];   // SET: sabit, OUT/IN: bit sayisi
   wire [1:0] jmp_cond = instr[7:6];
   wire [5:0] jmp_addr = instr[5:0];
-  wire       pull_blk = instr[6];
+  wire       pp_push  = instr[7];     // PUSH/PULL secimi
+  wire       pp_blk   = instr[6];
+  wire       wait_pol = instr[7];
+  wire [1:0] wait_src = instr[6:5];
+  wire [3:0] wait_idx = instr[3:0];
 
   // ---------------------------------------------------------------
   // Register'lar
@@ -84,17 +115,33 @@ module sm (
   reg [31:0] x;
   reg [31:0] osr;
   reg [5:0]  osr_cnt;      // OSR'de kalan bit (ileride kullanilacak)
+  reg [31:0] isr;          // input shift register
   reg [3:0]  delay_cnt;
   reg [15:0] pins;
+  reg [15:0] pindirs;      // 1: sur, 0: birak (reset'te hepsi birakilir)
+
+  // ---------------------------------------------------------------
+  // WAIT kosulu
+  // ---------------------------------------------------------------
+  wire [3:0] wait_rel = in_base + wait_idx;             // 4 bit: 16'da sarar
+  wire       wait_lvl = wait_src[0] ? pins_in[wait_rel] : pins_in[wait_idx];
+  wire       wait_ok  = wait_src[1] | (wait_lvl == wait_pol);   // 1x: rezerve, beklemez
 
   // ---------------------------------------------------------------
   // Blok 4: Stall ve execute kosulu
   // ---------------------------------------------------------------
-  wire is_pull = (opcode == OP_PULL) && !instr[7];
-  wire stall   = is_pull && pull_blk && tx_empty;
-  wire exec    = en && tick && (delay_cnt == 4'd0) && !stall;
+  wire is_pull = (opcode == OP_PULL) && !pp_push;
+  wire is_push = (opcode == OP_PULL) &&  pp_push;
+  wire is_wait = (opcode == OP_WAIT);
 
-  assign tx_pop = exec && is_pull && !tx_empty;
+  wire stall = (is_pull && pp_blk && tx_empty)
+            || (is_push && pp_blk && rx_full)
+            || (is_wait && !wait_ok);
+  wire exec  = en && tick && (delay_cnt == 4'd0) && !stall;
+
+  assign tx_pop  = exec && is_pull && !tx_empty;
+  assign rx_push = exec && is_push;   // dolu + noblock: FIFO atar, overflow kalkar
+  assign rx_data = isr;
 
   // ---------------------------------------------------------------
   // Pin grubu maskeleri
@@ -108,14 +155,30 @@ module sm (
   // SET: 5-bit sabit, gruba hizalanmis
   wire [15:0] set_val = {11'd0, imm5} << set_base;
 
-  // OUT: OSR'den n bit al (n = 1..32, 0 -> 32)
-  wire [5:0]  out_n      = (imm5 == 5'd0) ? 6'd32 : {1'b0, imm5};
-  wire [31:0] low_mask   = (out_n == 6'd32) ? 32'hFFFF_FFFF
-                                            : ((32'd1 << out_n) - 32'd1);
-  wire [31:0] out_data   = out_shiftdir ? (osr >> (6'd32 - out_n))   // ust n bit
-                                        : (osr & low_mask);          // alt n bit
-  wire [31:0] osr_shifted = out_shiftdir ? (osr << out_n) : (osr >> out_n);
-  wire [15:0] out_val    = out_data[15:0] << out_base;
+  // OUT ve IN: bit sayisi (1..32, 0 -> 32)
+  wire [5:0]  n_bits     = (imm5 == 5'd0) ? 6'd32 : {1'b0, imm5};
+  wire [31:0] low_mask   = (n_bits == 6'd32) ? 32'hFFFF_FFFF
+                                             : ((32'd1 << n_bits) - 32'd1);
+
+  // OUT: OSR'den n bit al
+  wire [31:0] out_data    = out_shiftdir ? (osr >> (6'd32 - n_bits))   // ust n bit
+                                         : (osr & low_mask);           // alt n bit
+  wire [31:0] osr_shifted = out_shiftdir ? (osr << n_bits) : (osr >> n_bits);
+  wire [15:0] out_val     = out_data[15:0] << out_base;
+
+  // IN: kaynaktan n bit al, ISR'a kaydir
+  reg  [31:0] in_src;
+  always @(*) begin
+    case (dest)
+      3'b000:  in_src = {16'd0, pins_in >> in_base};   // in_base'ten itibaren pinler
+      3'b001:  in_src = x;
+      default: in_src = 32'd0;                         // 011: sifirlar (diger: rezerve)
+    endcase
+  end
+  wire [31:0] in_bits     = in_src & low_mask;
+  wire [31:0] isr_shifted = in_shiftdir
+                          ? ((isr << n_bits) | in_bits)                       // alttan girer
+                          : ((isr >> n_bits) | (in_bits << (6'd32 - n_bits))); // ustten girer
 
   // ---------------------------------------------------------------
   // JMP kosulu
@@ -123,10 +186,10 @@ module sm (
   reg jmp_taken;
   always @(*) begin
     case (jmp_cond)
-      2'b00:   jmp_taken = 1'b1;             // her zaman
-      2'b01:   jmp_taken = (x != 32'd0);     // x--
-      2'b10:   jmp_taken = (x == 32'd0);     // !x
-      default: jmp_taken = 1'b0;             // rezerve
+      2'b00:   jmp_taken = 1'b1;               // her zaman
+      2'b01:   jmp_taken = (x != 32'd0);       // x--
+      2'b10:   jmp_taken = (x == 32'd0);       // !x
+      default: jmp_taken = pins_in[jmp_pin];   // pin
     endcase
   end
 
@@ -139,8 +202,10 @@ module sm (
       x         <= 32'd0;
       osr       <= 32'd0;
       osr_cnt   <= 6'd0;
+      isr       <= 32'd0;
       delay_cnt <= 4'd0;
       pins      <= 16'd0;
+      pindirs   <= 16'd0;
     end else if (!en) begin
       pc        <= start_addr;
       delay_cnt <= 4'd0;
@@ -154,26 +219,34 @@ module sm (
         case (opcode)
           OP_SET: begin
             case (dest)
-              3'b000:  pins <= (pins & ~set_mask) | (set_val & set_mask);
-              3'b001:  x    <= {27'd0, imm5};
+              3'b000:  pins    <= (pins    & ~set_mask) | (set_val & set_mask);
+              3'b001:  x       <= {27'd0, imm5};
+              3'b100:  pindirs <= (pindirs & ~set_mask) | (set_val & set_mask);
               default: ;
             endcase
           end
 
           OP_OUT: begin
             osr     <= osr_shifted;
-            osr_cnt <= (osr_cnt > out_n) ? (osr_cnt - out_n) : 6'd0;
+            osr_cnt <= (osr_cnt > n_bits) ? (osr_cnt - n_bits) : 6'd0;
             case (dest)
-              3'b000:  pins <= (pins & ~out_mask) | (out_val & out_mask);
-              3'b001:  x    <= out_data;
+              3'b000:  pins    <= (pins    & ~out_mask) | (out_val & out_mask);
+              3'b001:  x       <= out_data;
+              3'b100:  pindirs <= (pindirs & ~out_mask) | (out_val & out_mask);
               default: ;
             endcase
           end
 
+          OP_IN: begin
+            isr <= isr_shifted;
+          end
+
           OP_PULL: begin
-            if (is_pull) begin               // bit7=1 (PUSH) henuz yok -> NOP
+            if (is_pull) begin
               osr     <= tx_empty ? x : tx_data;
               osr_cnt <= 6'd32;
+            end else begin
+              isr     <= 32'd0;              // PUSH: ISR FIFO'ya gitti, temizle
             end
           end
 
@@ -182,15 +255,16 @@ module sm (
             if (jmp_taken)         pc <= jmp_addr;
           end
 
-          default: ;                         // rezerve opcode'lar: NOP
+          default: ;                         // WAIT (stall ile cozuldu) ve rezerve: NOP
         endcase
       end
       // stall: hicbir sey degismez, bir sonraki tick'te tekrar denenir
     end
   end
 
-  assign pc_o     = pc;
-  assign pins_out = pins;
+  assign pc_o      = pc;
+  assign pins_out  = pins;
   assign pins_mask = out_mask | set_mask;
+  assign pins_oe   = pindirs & (out_mask | set_mask);
 
 endmodule
