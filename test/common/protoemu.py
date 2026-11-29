@@ -203,6 +203,91 @@ def uart_tx_with_oe(base=0):
 
 
 # ======================================================================
+# SPI master, mode 0 (ISA v1)
+# ======================================================================
+# Pinler (test: MOSI = 0, MISO = 3, SCK = 8, CS = 9):
+#   MOSI = out_base (OUT grubu, 1 pin)
+#   SCK  = set_base, CS = set_base + 1 (SET grubu, 2 pin: SET PINS ikisini birden yazar)
+#   MISO = in_base
+#   CS, harici pull-up'li bir uio pininde (8-15) olmali: uo_out pinleri surulmezken 0
+#   verir, yani CS reset'ten programin ilk komutuna kadar aktif kalirdi.
+# Mode 0: SCK bosta 0; MOSI SCK dusukken degisir, MISO SCK yukselince okunur.
+# Ilk TX word'u "init": [31] = 1 -> MOSI'nin pindirs'ini acar (OUT grubunun yonunu
+#   acmanin baska yolu yok: SET grubu sadece SCK/CS, MOV da yok).
+# Sonraki her TX word'u bir byte:
+#   [31:24] data (MSB once), [23] last: 1 = bu byte'tan sonra CS'yi kaldir
+# PUSH bloklu: host her byte icin RX'ten bir word okumali, yoksa SM 4 byte'tan sonra durur.
+# Zamanlama: bit basina 6 tick (SCK 3 tick yuksek, 3 tick dusuk) -> clkdiv 1'de 10 MHz.
+
+_SPI_ALWAYS, _SPI_XDEC, _SPI_XZERO = 0b00, 0b01, 0b10
+_SPI_DST_PINS, _SPI_DST_X, _SPI_DST_PINDIRS = 0b000, 0b001, 0b100
+_SPI_CS_LOW_SCK_LOW, _SPI_CS_LOW_SCK_HIGH, _SPI_CS_HIGH = 0b00, 0b01, 0b10  # SET: [1]=CS, [0]=SCK
+
+
+def _spi_jmp(addr, cond=_SPI_ALWAYS, d=0):
+    return _enc(0x0, d, ((cond & 0x3) << 6) | (addr & 0x3F))
+
+
+def _spi_out(dest, n, d=0):
+    return _enc(0x3, d, (dest << 5) | (n & 0x1F))
+
+
+def _spi_set(dest, value, d=0):
+    return _enc(0x7, d, (dest << 5) | (value & 0x1F))
+
+
+_SPI_IN_MISO = _enc(0x2, 0, (0b000 << 5) | 1)       # IN PINS, 1
+_SPI_PULL = _enc(0x4, 0, 0x40)                       # PULL block
+_SPI_PUSH = _enc(0x4, 0, 0xC0)                       # PUSH block
+
+SPI_PROG = [
+    # --- prolog: once deger, sonra yon ---
+    _spi_set(_SPI_DST_PINS, _SPI_CS_HIGH),           # 0  CS = 1 (pasif), SCK = 0
+    _spi_set(_SPI_DST_PINDIRS, 0b11),                # 1  SCK ve CS cikis
+    _SPI_PULL,                                       # 2  init word'u
+    _spi_out(_SPI_DST_PINDIRS, 1),                   # 3  MOSI cikis
+    # --- byte ---
+    _SPI_PULL,                                       # 4  top: data + last
+    _spi_set(_SPI_DST_PINS, _SPI_CS_LOW_SCK_LOW),    # 5  CS aktif (zaten aktifse degismez)
+    _spi_set(_SPI_DST_X, 7),                         # 6  8 bit
+    _spi_out(_SPI_DST_PINS, 1),                      # 7  bit: MOSI <- OSR (SCK dusuk)
+    _spi_set(_SPI_DST_PINS, _SPI_CS_LOW_SCK_HIGH, d=1),  # 8  SCK yukari
+    _SPI_IN_MISO,                                    # 9  MISO'yu oku (SCK yuksek)
+    _spi_set(_SPI_DST_PINS, _SPI_CS_LOW_SCK_LOW),    # 10 SCK asagi
+    _spi_jmp(7, _SPI_XDEC),                          # 11 8 bit bitene kadar
+    _SPI_PUSH,                                       # 12 okunan byte -> RX FIFO
+    _spi_out(_SPI_DST_X, 1),                         # 13 last biti
+    _spi_jmp(4, _SPI_XZERO),                         # 14 last = 0 -> CS dusuk kalsin
+    _spi_set(_SPI_DST_PINS, _SPI_CS_HIGH),           # 15 last = 1 -> CS'yi kaldir
+    _spi_jmp(4),                                     # 16
+]
+
+
+def spi_pinctrl(mosi, sck, miso, start_addr=0):
+    """MOSI = OUT grubu, SCK/CS = SET grubu (CS = sck + 1), MISO = in_base."""
+    return ((mosi & 0xF)                 # [3:0]   out_base
+            | (1 << 4)                   # [8:4]   out_count = 1
+            | ((sck & 0xF) << 9)         # [12:9]  set_base
+            | (2 << 13)                  # [15:13] set_count = 2 (SCK, CS)
+            | (1 << 16)                  # [16]    out_shiftdir = 1 (MSB once)
+            | ((start_addr & 0x3F) << 17)
+            | ((miso & 0xF) << 23)       # [26:23] in_base
+            | (1 << 31))                 # [31]    in_shiftdir = 1 (sola)
+
+
+# Host tarafi
+def spi_init():
+    return 1 << 31                               # MOSI pindirs = 1
+
+
+def spi_byte(byte, last=False):
+    return ((byte & 0xFF) << 24) | ((1 if last else 0) << 23)
+
+
+def spi_xfer(data):
+    """Bir CS penceresi: son byte'ta last = 1."""
+    return [spi_byte(b, i == len(data) - 1) for i, b in enumerate(data)]
+
 # I2C master (ISA v1)
 # ======================================================================
 # Pinler: SDA = out_base = in_base, SCL = SDA + 1 = set_base.
@@ -313,3 +398,4 @@ def i2c_read(ack=True):
 def i2c_result(word):
     """RX word'u -> (data, ack_biti). ack_biti 0 = ACK."""
     return (word >> 1) & 0xFF, word & 1
+
