@@ -1,7 +1,13 @@
 name: gds
 
 on:
+  # Harden only when the hardware or this workflow changes (a run takes 2-3 hours).
+  # Test-only changes are covered by test.yaml.
   push:
+    paths:
+      - 'src/**'
+      - 'info.yaml'
+      - '.github/workflows/gds.yaml'
   workflow_dispatch:
 
 jobs:
