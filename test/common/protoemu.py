@@ -205,16 +205,18 @@ def uart_tx_with_oe(base=0):
 # ======================================================================
 # SPI master, mode 0 (ISA v1)
 # ======================================================================
-# Pinler (test: MOSI = 0, SCK = 1, CS = 2, MISO = 8):
+# Pinler (test: MOSI = 0, MISO = 3, SCK = 8, CS = 9):
 #   MOSI = out_base (OUT grubu, 1 pin)
 #   SCK  = set_base, CS = set_base + 1 (SET grubu, 2 pin: SET PINS ikisini birden yazar)
 #   MISO = in_base
+#   CS, harici pull-up'li bir uio pininde (8-15) olmali: uo_out pinleri surulmezken 0
+#   verir, yani CS reset'ten programin ilk komutuna kadar aktif kalirdi.
 # Mode 0: SCK bosta 0; MOSI SCK dusukken degisir, MISO SCK yukselince okunur.
 # Ilk TX word'u "init": [31] = 1 -> MOSI'nin pindirs'ini acar (OUT grubunun yonunu
 #   acmanin baska yolu yok: SET grubu sadece SCK/CS, MOV da yok).
 # Sonraki her TX word'u bir byte:
 #   [31:24] data (MSB once), [23] last: 1 = bu byte'tan sonra CS'yi kaldir
-# Her byte'ta okunan 8 bit (in_shiftdir = 1) RX FIFO'ya push edilir: [7:0].
+# PUSH bloklu: host her byte icin RX'ten bir word okumali, yoksa SM 4 byte'tan sonra durur.
 # Zamanlama: bit basina 6 tick (SCK 3 tick yuksek, 3 tick dusuk) -> clkdiv 1'de 10 MHz.
 
 _SPI_ALWAYS, _SPI_XDEC, _SPI_XZERO = 0b00, 0b01, 0b10
