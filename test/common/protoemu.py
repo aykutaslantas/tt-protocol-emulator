@@ -141,18 +141,33 @@ def OUT_PINDIRS(n, d=0):
     return _enc(OP_OUT, d, (DEST_PINDIRS << 5) | (n & 0x1F))
 
 
-# UART RX (8N1), bit basina 8 tick. in_base = jmp_pin = RX pini, in_shiftdir = 0.
-# Alinan byte ISR[31:24]'te (host: word >> 24). Stop biti 0 ise (framing hatasi) push yok.
+# UART RX (8N1), bit basina 16 tick (16x ornekleme): CLKDIV = clk / (16 * baud).
+# in_base = jmp_pin = RX pini, in_shiftdir = 0. Alinan byte ISR[31:24]'te (host: word >> 24).
+# Stop biti 0 ise (framing hatasi) push yok.
+#
+# Bitisik byte'lar (FTDI gibi, araya bosluk yok) ve hizli/yavas verici icin:
+#  - 16x ornekleme: start kenari en fazla 1/16 bit gec gorulur.
+#  - Son data biti dongu disinda: stop biti 9.375. bitte kontrol edilir (9.5 yerine),
+#    boylece program bir sonraki start'tan once WAIT'e doner (9.5. bit).
+#  - good yolunda JMP 0 yerine baslangic dizisinin kopyasi: donus 1 tick kisalir.
+# Olculen tolerans (bitisik akis): verici -5% (hizli) ... +4% (yavas).
+# Ilk surum pico-examples uart_rx.pio'nun yapisindaydi (8 tick/bit, stop @ 9.5 bit);
+# o haliyle bitisik byte'larda verici ~%1'den hizliysa bozuluyordu.
+UART_RX_TICKS_PER_BIT = 16
 UART_RX_PROG = [
-    WAIT(0, 0),              # 0: start bitinin dusen kenarini bekle
-    SET_X(7, d=10),          # 1: 1.5 bit bekle -> ilk bitin ortasi (1 + 1 + 10 = 12 tick)
-    IN_PINS(1),              # 2: bitloop: bitin ortasinda ornekle
-    JMP(2, COND_XDEC, d=6),  # 3: 8 bit, aralari tam 8 tick
-    JMP(7, COND_PIN),        # 4: stop biti 1 ise -> good
-    WAIT(1, 0),              # 5: framing hatasi: hat bosa donene kadar bekle
-    JMP(0),                  # 6
-    PUSH(block=0),           # 7: good: byte -> RX FIFO
-    JMP(0),                  # 8
+    WAIT(0, 0),               # 0:  t      start bitinin dusen kenari
+    SET_X(6, d=15),           # 1:  t+1    x = 6 -> dongu 7 tur (bit 0..6)
+    JMP(3, d=6),              # 2:  t+17   dolgu: bit 0'in ortasina kadar bekle
+    IN_PINS(1),               # 3:  t+24   bitloop: bitin ortasinda ornekle (bit 0 @ 1.5 bit)
+    JMP(3, COND_XDEC, d=14),  # 4:         tur = 16 tick = 1 bit
+    IN_PINS(1, d=13),         # 5:  t+136  bit 7 (8.5 bit)
+    JMP(9, COND_PIN),         # 6:  t+150  stop biti (9.375 bit) 1 ise -> good
+    WAIT(1, 0),               # 7:         framing hatasi: hat bosa donene kadar bekle
+    JMP(0),                   # 8
+    PUSH(block=0),            # 9:  t+151  good: byte -> RX FIFO
+    WAIT(0, 0),               # 10: t+152  sonraki start (9.5. bitte hazir)
+    SET_X(6, d=15),           # 11:        1-2'nin kopyasi: ayni hizalama
+    JMP(3, d=6),              # 12
 ]
 
 
