@@ -200,3 +200,116 @@ def uart_tx_with_oe(base=0):
     sonra programa atla. Donus: (program, start_addr)."""
     prog = relocate(UART_PROG, base) + [SET_PINS(1), SET_PINDIRS(1), JMP(base)]
     return prog, base + len(UART_PROG)
+
+
+# ======================================================================
+# I2C master (ISA v1)
+# ======================================================================
+# Pinler: SDA = out_base = in_base, SCL = SDA + 1 = set_base.
+# Open-drain: pins degeri hep 0; hatti sadece pindirs surer:
+#   pindirs 1 = hatti 0'a cek, pindirs 0 = birak (pull-up 1 yapar).
+# Komut word'u (out_shiftdir = 1, MSB once):
+#   [31:30] op: 00 BYTE, 10 START, 11 STOP
+#   [29:..] OUT PINDIRS'e sirayla giden bitler (1 = SDA'yi cek, 0 = birak)
+# BYTE: 9 bit (8 data + ACK) gonderilir ve ayni anda SDA okunur; okunan 9 bit
+# (in_shiftdir = 1) RX FIFO'ya push edilir: [8:1] data, [0] ACK (0 = ACK).
+# Zamanlama: bit basina 10 tick (SCL 5 tick dusuk, 5 tick yuksek).
+#   100 kHz @ 60 MHz -> clkdiv = 60. Clock stretching: SCL birakildiktan sonra WAIT.
+
+_I2C_ALWAYS, _I2C_XDEC, _I2C_XZERO = 0b00, 0b01, 0b10
+_I2C_DST_X, _I2C_DST_PINDIRS = 0b001, 0b100
+
+
+def _i2c_jmp(addr, cond=_I2C_ALWAYS, d=0):
+    return _enc(0x0, d, ((cond & 0x3) << 6) | (addr & 0x3F))
+
+
+def _i2c_wait_scl_high(d=0):
+    # WAIT 1, kaynak 01 (in_base'e gore), idx 1 -> SCL (= SDA + 1)
+    return _enc(0x1, d, (1 << 7) | (0b01 << 5) | 1)
+
+
+def _i2c_in_sda(d=0):
+    return _enc(0x2, d, (0b000 << 5) | 1)           # IN PINS, 1
+
+
+def _i2c_out(dest, n, d=0):
+    return _enc(0x3, d, (dest << 5) | (n & 0x1F))
+
+
+def _i2c_set(dest, value, d=0):
+    return _enc(0x7, d, (dest << 5) | (value & 0x1F))
+
+
+_I2C_PULL = _enc(0x4, 0, 0x40)                       # PULL block
+_I2C_PUSH = _enc(0x4, 0, 0xC0)                       # PUSH block
+
+I2C_PROG = [
+    # --- komut coz ---
+    _I2C_PULL,                                       # 0  top: komut word'u
+    _i2c_out(_I2C_DST_X, 1),                         # 1  op[31]
+    _i2c_jmp(16, _I2C_XZERO),                        # 2  0x -> BYTE
+    _i2c_out(_I2C_DST_X, 1),                         # 3  op[30]
+    _i2c_jmp(10, _I2C_XZERO),                        # 4  10 -> START, 11 -> STOP
+    # --- STOP (SCL dusukken girilir) ---
+    _i2c_out(_I2C_DST_PINDIRS, 1, d=4),              # 5  SDA'yi cek (host: 1)
+    _i2c_set(_I2C_DST_PINDIRS, 0, d=4),              # 6  SCL'yi birak
+    _i2c_wait_scl_high(d=4),                         # 7  SCL gercekten 1
+    _i2c_out(_I2C_DST_PINDIRS, 1, d=4),              # 8  SDA'yi birak (host: 0) -> STOP
+    _i2c_jmp(0),                                     # 9
+    # --- START / repeated START ---
+    _i2c_out(_I2C_DST_PINDIRS, 1, d=4),              # 10 SDA'yi birak (host: 0)
+    _i2c_set(_I2C_DST_PINDIRS, 0, d=4),              # 11 SCL'yi birak
+    _i2c_wait_scl_high(d=4),                         # 12 SCL gercekten 1
+    _i2c_out(_I2C_DST_PINDIRS, 1, d=4),              # 13 SDA'yi cek (host: 1) -> START
+    _i2c_set(_I2C_DST_PINDIRS, 1, d=4),              # 14 SCL'yi cek
+    _i2c_jmp(0),                                     # 15
+    # --- BYTE: 9 bit (SCL dusukken girilir, dusukken cikilir) ---
+    _i2c_out(_I2C_DST_X, 1),                         # 16 op[30]'u at
+    _i2c_set(_I2C_DST_X, 8),                         # 17 9 bit
+    _i2c_out(_I2C_DST_PINDIRS, 1, d=2),              # 18 bit: SDA <- OSR (SCL dusuk)
+    _i2c_set(_I2C_DST_PINDIRS, 0),                   # 19 SCL'yi birak
+    _i2c_wait_scl_high(d=1),                         # 20 clock stretching
+    _i2c_in_sda(d=1),                                # 21 SDA'yi oku
+    _i2c_set(_I2C_DST_PINDIRS, 1),                   # 22 SCL'yi cek
+    _i2c_jmp(18, _I2C_XDEC),                         # 23 9 bit bitene kadar
+    _I2C_PUSH,                                       # 24 9 bit -> RX FIFO
+    _i2c_jmp(0),                                     # 25
+]
+
+
+def i2c_pinctrl(sda, start_addr=0):
+    """SDA = sda, SCL = sda + 1. OUT -> SDA, SET -> SCL, IN/WAIT in_base = SDA."""
+    scl = sda + 1
+    return ((sda & 0xF)                  # [3:0]   out_base
+            | (1 << 4)                   # [8:4]   out_count = 1
+            | ((scl & 0xF) << 9)         # [12:9]  set_base
+            | (1 << 13)                  # [15:13] set_count = 1
+            | (1 << 16)                  # [16]    out_shiftdir = 1 (MSB once)
+            | ((start_addr & 0x3F) << 17)
+            | ((sda & 0xF) << 23)        # [26:23] in_base
+            | (1 << 31))                 # [31]    in_shiftdir = 1 (sola)
+
+
+# Host tarafi: komut word'leri
+def i2c_start():
+    return (0b10 << 30) | (0b01 << 28)          # SDA birak, sonra cek
+
+
+def i2c_stop():
+    return (0b11 << 30) | (0b10 << 28)          # SDA cek, sonra birak
+
+
+def i2c_write(byte):
+    # pindirs 1 = 0'a cek -> veri ters; 9. bit 0 = SDA'yi birak (slave ACK verecek)
+    return (((~byte & 0xFF) << 1) | 0) << 21
+
+
+def i2c_read(ack=True):
+    # 8 bit SDA'yi birak (slave surecek); 9. bit: 1 = ACK (cek), 0 = NACK (birak)
+    return (1 if ack else 0) << 21
+
+
+def i2c_result(word):
+    """RX word'u -> (data, ack_biti). ack_biti 0 = ACK."""
+    return (word >> 1) & 0xFF, word & 1
