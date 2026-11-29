@@ -1,11 +1,8 @@
 name: test
 on:
-  # Run when the RTL, the tests or this workflow change.
+  # Run on every push: the test jobs take only a few minutes.
+  # (Only gds.yaml is limited to hardware changes.)
   push:
-    paths:
-      - 'src/**'
-      - 'test/**'
-      - '.github/workflows/test.yaml'
   workflow_dispatch:
 
 # A newer push to the same branch cancels the older run. Never on main:
