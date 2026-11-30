@@ -1,13 +1,26 @@
-# Protocol Emulator: Instruction Set Architecture (ISA v1)
+# Protocol Emulator: Instruction Set Architecture (ISA v2, draft)
 
 This document specifies the programmable state machine (SM) of the Protocol Emulator: its
 programmer-visible state, timing, instruction encoding and behaviour. It is the reference
 against which the RTL, the assembler and the instruction set simulator are checked.
 
-The description matches the RTL at commit `aa67af0`. Each rule cites its source as
-`file:line` (for example `src/sm.v:216`). If the RTL and this document disagree, the
-disagreement is a bug in one of them and must be resolved explicitly, by changing either
-the RTL or this document.
+Each rule cites its source as `file:line` (for example `src/sm.v:216`). If the RTL and this
+document disagree, the disagreement is a bug in one of them and must be resolved
+explicitly, by changing either the RTL or this document.
+
+**Revision status.** ISA v2 extends ISA v1 with side-set, wrap, a registered input path and
+a way to release the pins of a disabled SM. A program written for ISA v1 runs unchanged
+when the new configuration register is 0, with two documented exceptions (Section 11).
+ISA v2 is implemented in steps; rules that are new in ISA v2 carry a status tag:
+
+| Tag | Meaning | Citations refer to |
+|-----|---------|--------------------|
+| *(none)* | Unchanged from ISA v1. | `main` at `5241d45` (RTL identical to tag `v1-isa`) |
+| **[step 1]** | Implemented: registered input path. | Branch `isa-v2-proto` at `67c0b3a`, written as `src/sm.v:138 @ 67c0b3a` |
+| **[step 2]** | Specified, RTL pending: EXECCTRL, wrap, `release_on_disable`. | `docs/isa-v2-proposal.md` |
+| **[step 3]** | Specified, RTL pending; final after the step 3 timing result: side-set. | `docs/isa-v2-proposal.md` |
+
+Points that still need a decision are listed in Section 12.
 
 **Conventions**
 
@@ -85,13 +98,13 @@ Because `pindirs` resets to 0, an SM drives no pin after reset.
 
 An SM also contains a clock divider (Section 3.1) and a 6-bit OSR bit counter
 (`src/sm.v:117`). The bit counter is updated by `PULL` and `OUT` but has no effect on
-behaviour in ISA v1.
+behaviour.
 
 ### 2.2 Per-SM configuration
 
-Each SM is configured by two 32-bit host registers, CLKDIV and PINCTRL, and by its enable
-bit in CTRL. The fields are listed in Section 9. A program cannot read or change its own
-configuration.
+Each SM is configured by three 32-bit host registers, CLKDIV, PINCTRL and EXECCTRL, and by
+its enable bit in CTRL. The fields are listed in Section 9. A program cannot read or change
+its own configuration.
 
 | Field | Width | Meaning |
 |-------|-------|---------|
@@ -102,6 +115,9 @@ configuration.
 | `jmp_pin` | 4 | Physical pin tested by `JMP pin`. |
 | `out_shiftdir`, `in_shiftdir` | 1, 1 | Shift directions of OSR and ISR (Section 6). |
 | `start_addr` | 6 | Address the SM starts from when enabled. |
+| `wrap_bottom`, `wrap_top`, `wrap_en` | 6, 6, 1 | Program wrap (Section 3.2). **[step 2]** |
+| `side_base`, `side_count`, `side_pindir`, `side_opt` | 4, 2, 1, 1 | Side-set (Section 5.9). **[step 3]** |
+| `release_on_disable` | 1 | Release the SM's pins while it is disabled (Section 3.6). **[step 2]** |
 | `en` | 1 | Enable (CTRL register). |
 
 ### 2.3 Shared resources
@@ -173,6 +189,20 @@ When an instruction executes, all its effects (register writes, FIFO pop or push
 update) take place together at the end of that tick's clock (`src/sm.v:215-259`). The
 next instruction is the one at the updated `pc`; a taken jump has no extra cost.
 
+**Next `pc`.** When an instruction executes, the new `pc` is **[step 2]**:
+
+```
+pc = jmp_taken                     ? jmp_addr
+   : (wrap_en && pc == wrap_top)   ? wrap_bottom
+   :                                 pc + 1          (modulo 64)
+```
+
+The wrap applies when the instruction at `wrap_top` executes and does not jump, including
+a `JMP` whose condition is false; the side effect of `jmp x--` still happens. The wrap
+costs no tick: it replaces the closing `jmp` of a program loop. A stalled instruction does
+not move `pc`, so the wrap happens only when the instruction at `wrap_top` finally
+executes. With `wrap_en = 0` the rule is the ISA v1 rule (`pc + 1` unless a jump is taken).
+
 ### 3.3 Delay
 
 Every instruction has a 4-bit delay field `D` (0..15). When the instruction executes, the
@@ -193,6 +223,11 @@ The stall condition is evaluated on every tick on which the delay counter is 0. 
 instruction is stalled, no state changes: `pc` stays, the delay counter is not loaded and no
 FIFO is accessed (`src/sm.v:261`). On the first tick on which the condition is no longer
 true, the instruction executes normally.
+
+The one exception is side-set **[step 3]**: it is applied on every tick on which the
+instruction is *issued* (delay counter 0), whether or not the instruction stalls
+(Section 5.9). A stalled instruction therefore writes the same side-set value again on each
+retry, which has no further effect.
 
 Because the condition is checked only on ticks, an SM reacts to a pin change or a FIFO
 change within at most one tick.
@@ -221,20 +256,51 @@ While `en` is 0 (`src/sm.v:209-211`):
 - the clock divider is held in its initial state.
 
 When `en` becomes 1, the SM starts executing at `start_addr` on its first tick
-(Section 3.1). Disabling an SM does **not** release its pins: the output enables in
-`pindirs` stay active (`src/sm.v:268`). This is the defined behaviour of ISA v1; a way to
-release an SM's pins is under consideration for ISA v2 (Section 11).
+(Section 3.1).
+
+With `release_on_disable = 0`, disabling an SM does **not** release its pins: the output
+enables in `pindirs` stay active (`src/sm.v:268`), as in ISA v1. With
+`release_on_disable = 1` the SM drives no pin while `en` is 0 **[step 2]**:
+
+```
+pins_oe = (release_on_disable && !en) ? 0 : pindirs & (out_mask | set_mask | side_mask)
+```
+
+`pins` and `pindirs` keep their values, so the pins the SM drove are driven again as soon
+as it is re-enabled.
 
 ### 3.7 Pin timing at the chip boundary
 
 - **Outputs.** The pin values and output enables of all SMs are merged and registered once
   more before they reach the pads (`src/core.v:187-193`). A pin written by an instruction
   changes at the pad one clock after the SM's own `pins` or `pindirs` register changes.
-- **Inputs.** SM inputs pass through a two-flip-flop synchronizer at the top level
-  (`src/project.v:51-57`). An SM sees an input change two clocks after it occurs at the pad,
-  plus the wait for the next tick.
+- **Inputs [step 1].** SM inputs pass through a two-flip-flop synchronizer at the top level
+  (`src/project.v:51-57`) and then through one more register inside each SM, which also
+  rotates the inputs by `in_base` (`src/sm.v:136-143 @ 67c0b3a`). All input reads (`IN pins`,
+  `WAIT`, `JMP pin`) use these registered copies and have the same latency.
+
+The input latency is part of the ISA: programs may rely on it (the SPI master of
+`docs/isa-v2-proposal.md` Section 8.4 does). It is defined in clock edges. Let `E` be the
+first rising clock edge at which the first synchronizer stage captures a new pad level:
+
+| Edge | Event |
+|------|-------|
+| `E` | First synchronizer stage captures the pad level. |
+| `E+1` | Second synchronizer stage (`pins_in`). |
+| `E+2` | SM input registers (`pins_abs`, `pins_rel`). |
+| `E+3` | The earliest instruction that can see the new level executes (if `E+3` is a tick). |
+| `E+3` | An output written by that instruction changes in the SM's `pins` / `pindirs`. |
+| `E+4` | The merged output register changes; the pad follows after the pad delay. |
+
+So an instruction executing at edge `T` sees the pads as they were sampled at `T-3`, and
+the reaction time from a pad input change to a pad output change is at most **5 clocks**
+(83 ns at 60 MHz), plus the pad and board delays and, when `clkdiv_int > 1`, the wait for
+the next tick.
 
 These latencies are fixed and identical for every SM.
+
+In ISA v1 the input latency was 2 clocks (no SM input register); this is one of the two
+differences between ISA v1 and ISA v2 with EXECCTRL = 0 (Section 11).
 
 ---
 
@@ -254,8 +320,24 @@ Every instruction is 16 bits wide (`src/sm.v:99-109`):
 | Field   | Bits    | Meaning |
 |---------|---------|---------|
 | opcode  | `[15:12]` | Instruction (table below). |
-| delay   | `[11:8]`  | Extra ticks after execution, 0..15 (Section 3.3). |
+| delay / side-set | `[11:8]`  | Extra ticks after execution, 0..15 (Section 3.3), or shared with side-set (below). |
 | operand | `[7:0]`   | Instruction-specific, see Section 4.2. |
+
+**Side-set in the delay field [step 3].** When side-set is configured (EXECCTRL,
+Section 9.5), its bits are taken from the top of `[11:8]` and the delay keeps the remaining
+low bits. `s0` drives pin `side_base`, `s1` drives `side_base + 1`, `en` is the per-instruction
+side-set enable:
+
+| `side_count` | `side_opt` | `[11]` | `[10]` | `[9]` | `[8]` | Delay range |
+|---|---|---|---|---|---|---|
+| 0 | 0 | d3 | d2 | d1 | d0 | 0-15 (ISA v1) |
+| 1 | 0 | s0 | d2 | d1 | d0 | 0-7 |
+| 2 | 0 | s1 | s0 | d1 | d0 | 0-3 |
+| 1 | 1 | en | s0 | d1 | d0 | 0-3 |
+| 2 | 1 | en | s1 | s0 | d0 | 0-1 |
+
+`side_count = 3` and `side_opt = 1` with `side_count = 0` are reserved; see Section 12 for
+their proposed behaviour.
 
 ### 4.2 Opcodes and operand layouts
 
@@ -300,11 +382,17 @@ word    = 0x7 << 12 | 0xA << 8 | 0x27 = 0x7A27
 Each instruction is described by its encoding, its assembly syntax, its operation and its
 stall condition. Operations are written in pseudocode; all assignments of one instruction
 take effect together at the end of the executing tick (Section 3.2). Unless stated
-otherwise, an instruction sets `pc = pc + 1` (modulo 64) and loads the delay counter with
-its delay field (`src/sm.v:216-217`).
+otherwise, an instruction sets `pc` to the next address of Section 3.2 (`pc + 1`, or
+`wrap_bottom` at `wrap_top`) and loads the delay counter with its delay field
+(`src/sm.v:216-217`).
 
 Notation: `n` is the bit count of `IN`/`OUT` after mapping 0 to 32. `mask(n)` is a 32-bit
-value with the low `n` bits set. `pins_in` is the synchronized 16-bit input vector.
+value with the low `n` bits set. Inputs are read from two registered 16-bit copies of the
+synchronized pins, both with the latency of Section 3.7 **[step 1]**:
+
+- `pins_abs`: physical pin `i` at bit `i` (`src/sm.v:142 @ 67c0b3a`);
+- `pins_rel`: rotated by `in_base`, so bit `i` is physical pin `(in_base + i) mod 16`
+  (`src/sm.v:138-141 @ 67c0b3a`).
 
 ### 5.1 JMP: conditional jump
 
@@ -317,12 +405,12 @@ JMP   0x0 | delay | cond[7:6] | addr[5:0]
 | `00` | `jmp label` | always | none | `src/sm.v:189` |
 | `01` | `jmp x--, label` | `x != 0` | `x = x - 1`, **always** | `src/sm.v:190`, `src/sm.v:254` |
 | `10` | `jmp !x, label` | `x == 0` | none | `src/sm.v:191` |
-| `11` | `jmp pin, label` | `pins_in[jmp_pin] == 1` | none | `src/sm.v:192` |
+| `11` | `jmp pin, label` | `pins_abs[jmp_pin] == 1` | none | `src/sm.v:213 @ 67c0b3a` **[step 1]** |
 
 Operation:
 
 ```
-if taken: pc = addr  else: pc = pc + 1
+if taken: pc = addr  else: pc = next address (Section 3.2: pc + 1, or wrap)
 if cond == 01: x = x - 1           (32-bit, wraps from 0 to 0xFFFFFFFF)
 ```
 
@@ -343,8 +431,8 @@ WAIT  0x1 | delay | level[7] | src[6:5] | -[4] | idx[3:0]
 
 | `src` | Syntax | Pin tested | Source |
 |-------|--------|------------|--------|
-| `00` | `wait <level> gpio <idx>` | physical pin `idx` | `src/sm.v:127` |
-| `01` | `wait <level> pin <idx>` | physical pin `(in_base + idx) mod 16` | `src/sm.v:126-127` |
+| `00` | `wait <level> gpio <idx>` | physical pin `idx`: `pins_abs[idx]` | `src/sm.v:148 @ 67c0b3a` **[step 1]** |
+| `01` | `wait <level> pin <idx>` | physical pin `(in_base + idx) mod 16`: `pins_rel[idx]` | `src/sm.v:148 @ 67c0b3a` **[step 1]** |
 | `1x` | reserved | none: the instruction never stalls | `src/sm.v:128` |
 
 Operation: none (only `pc` and the delay counter are updated).
@@ -355,7 +443,7 @@ Notes:
 
 - `WAIT` tests a **level**, not an edge. To wait for a falling edge, wait for 1 and then
   for 0.
-- The relative pin index wraps modulo 16 (4-bit addition).
+- The relative pin index wraps modulo 16, as `IN pins` does (Section 5.3).
 - The delay starts after the level has been seen (Section 3.3), so the delay can be used to
   move to a fixed position after the event, for example the middle of a bit.
 
@@ -367,7 +455,7 @@ IN    0x2 | delay | src[7:5] | count[4:0]
 
 | `src` | Syntax | Source value | Source |
 |-------|--------|--------------|--------|
-| `000` | `in pins, n` | `pins_in >> in_base` (zero-extended to 32 bits) | `src/sm.v:173` |
+| `000` | `in pins, n` | `pins_rel`: pins rotated by `in_base` (zero-extended to 32 bits) | `src/sm.v:194 @ 67c0b3a` **[step 1]** |
 | `001` | `in x, n` | `x` | `src/sm.v:174` |
 | `011` | `in null, n` | 0 | `src/sm.v:175` |
 | other | reserved | 0 | `src/sm.v:175` |
@@ -386,9 +474,10 @@ Notes:
 
 - The `n` bits taken are always the **low** `n` bits of the source; for `in pins`, bit 0 is
   pin `in_base`, bit 1 is pin `in_base + 1`, and so on.
-- `in pins` does **not** wrap: pins above 15 read as 0. A relative `WAIT`, in contrast,
-  wraps modulo 16 (Section 5.2). ISA v2 is planned to make `in pins` wrap as well
-  (Section 11).
+- `in pins` wraps from pin 15 to pin 0 **[step 1]**, like a relative `WAIT`
+  (Section 5.2). Example: with `in_base = 14`, `in pins, 4` reads pins 14, 15, 0, 1. In
+  ISA v1 the pins above 15 read as 0 (Section 11).
+- `in pins` takes at most 16 meaningful bits; with `n > 16` the upper bits are 0.
 - With `n = 32` the ISR is replaced by the source value in both directions.
 - The ISR has no bit counter and is never pushed automatically; use `PUSH`.
 
@@ -508,6 +597,51 @@ field is honoured, so for example `0xF000` is a one-tick no-operation and `0xFF0
 
 Software should not rely on this: future revisions may assign these opcodes.
 
+### 5.9 Side-set **[step 3]**
+
+Side-set lets any instruction also drive up to two pins, typically a clock or a chip
+select, without spending an instruction on it. It is configured in EXECCTRL (Section 9.5)
+and encoded in the top bits of the delay field (Section 4.1).
+
+| Field | Meaning |
+|-------|---------|
+| `side_base` | First side-set pin (physical). `s1` drives `side_base + 1`. |
+| `side_count` | Number of side-set pins, 0..2. 0: no side-set (ISA v1). |
+| `side_pindir` | 0: side-set writes `pins`; 1: side-set writes `pindirs` (open-drain lines). |
+| `side_opt` | 1: the top bit of the field is a per-instruction enable `en`. |
+
+Assembly syntax: a `side v` suffix before the delay, for example `jmp x--, bitloop side 1 [1]`.
+
+Operation, on every tick on which the SM is enabled and its delay counter is 0 (the
+instruction is *issued*), whether or not the instruction stalls:
+
+```
+if side_count > 0 and (side_opt == 0 or en_bit == 1):
+    target = pindirs if side_pindir else pins
+    target = (target & ~side_mask) | ((side_value << side_base) & side_mask)
+```
+
+`side_mask` covers physical pins `side_base` .. `side_base + side_count - 1`.
+
+Rules:
+
+- **Issue time.** Side-set is applied when the instruction is issued, not when it executes.
+  A `WAIT` with side-set changes the pin and then waits; for example `wait 1 pin SCL side 0`
+  releases SCL and waits until it is high (clock stretching) in a single instruction. The
+  issue condition does not depend on the stall condition.
+- **Enable.** With `side_opt = 1`, an instruction whose `en` bit is 0 leaves the side-set
+  pins unchanged. The assembler sets `en = 1` exactly when the instruction has a `side`
+  suffix. With `side_opt = 0` every instruction drives the side-set pins, and the assembler
+  requires a `side` suffix on every instruction.
+- **Priority.** If the same instruction also writes a side-set pin in the same register
+  (`OUT`/`SET` to `pins` when `side_pindir = 0`, to `pindirs` when `side_pindir = 1`), the
+  side-set value wins for that pin.
+- **Ownership.** The side-set pins belong to the SM's output groups: `side_mask` is part of
+  the pin mask and of `pins_oe` (Section 8.3), so the pin merge treats them like OUT and SET
+  pins (Section 8.4).
+- **Delay.** The side-set value is written on the issue tick and stays during the delay,
+  like any pin written by the instruction.
+
 ---
 
 ## 6. Shift directions
@@ -620,21 +754,26 @@ Each SM has two output groups, defined by PINCTRL (`src/sm.v:149-153`):
 |-------|---------|------|------|
 | OUT | `OUT pins`, `OUT pindirs` | `out_base` .. `out_base + out_count - 1` | `out_count` 0..16 (values above 16 act as 16) |
 | SET | `SET pins`, `SET pindirs` | `set_base` .. `set_base + set_count - 1` | `set_count` 0..7 |
+| SIDE **[step 3]** | side-set (Section 5.9) | `side_base` .. `side_base + side_count - 1` | `side_count` 0..2 |
 
-Groups do not wrap: pins that would lie above 15 are not part of the group. The two groups
-may overlap; the instruction that executes last determines the value.
+Groups do not wrap: pins that would lie above 15 are not part of the group. The groups
+may overlap; the instruction that executes last determines the value, and within one
+instruction side-set has priority (Section 5.9).
 
-Inputs are addressed relative to `in_base` (`IN pins`, `WAIT ... pin`); `JMP pin` and
-`WAIT ... gpio` use physical pin numbers.
+Inputs are addressed relative to `in_base` (`IN pins`, `WAIT ... pin`) and wrap modulo 16;
+`JMP pin` and `WAIT ... gpio` use physical pin numbers.
 
 ### 8.3 Output enable
 
-An SM drives a pin when its `pindirs` bit is 1 **and** the pin belongs to its OUT or SET
-group (`src/sm.v:268`):
+An SM drives a pin when its `pindirs` bit is 1 **and** the pin belongs to one of its output
+groups (`src/sm.v:268`), unless it is disabled with `release_on_disable = 1`:
 
 ```
-pins_oe = pindirs & (out_mask | set_mask)
+pins_oe = (release_on_disable && !en) ? 0                                  [step 2]
+        : pindirs & (out_mask | set_mask | side_mask)                      [side_mask: step 3]
 ```
+
+With EXECCTRL = 0 this is the ISA v1 rule `pins_oe = pindirs & (out_mask | set_mask)`.
 
 Because `pindirs` resets to 0, a program must enable its outputs, typically with
 `set pindirs, ...` or `out pindirs, ...` at the start.
@@ -686,9 +825,12 @@ The host accesses these registers with REG_WRITE and REG_READ (`src/host_ctrl.v:
 | `0x01` | STATUS | R, W1C | FIFO flags (Section 9.2) |
 | `0x10 + 2n` | SMn_CLKDIV | R/W | Section 9.3 |
 | `0x11 + 2n` | SMn_PINCTRL | R/W | Section 9.4 |
+| `0x18 + n` | SMn_EXECCTRL | R/W | Section 9.5 **[step 2]** |
 
-All registers reset to 0. A REG_WRITE takes effect atomically when its fourth data byte
-arrives (`src/host_ctrl.v:224-238`).
+All registers reset to 0, except STATUS, whose value reflects the FIFO state: it reads
+`0x0000F0F0` after reset (all TX and RX FIFOs empty; checked by `test/test.py:84`). A
+REG_WRITE takes effect atomically when its fourth data byte arrives
+(`src/host_ctrl.v:224-238`).
 
 ### 9.2 STATUS
 
@@ -734,18 +876,36 @@ Source: `src/core.v:138-139`. Behaviour: Section 3.1.
 
 Source: `src/core.v:138-148`.
 
-### 9.5 Changing configuration
+### 9.5 SMn_EXECCTRL **[step 2]**
+
+| Bits | Field | Meaning |
+|------|-------|---------|
+| `[5:0]`   | `wrap_bottom` | `pc` after the wrap (Section 3.2) |
+| `[11:6]`  | `wrap_top` | The wrap happens after the instruction at this address |
+| `[12]`    | `wrap_en` | 0: no wrap (ISA v1) |
+| `[16:13]` | `side_base` | First side-set pin **[step 3]** |
+| `[18:17]` | `side_count` | Side-set pins, 0..2; 3 is reserved **[step 3]** |
+| `[19]`    | `side_pindir` | 0: side-set writes `pins`; 1: writes `pindirs` **[step 3]** |
+| `[20]`    | `side_opt` | 1: the top side-set bit is a per-instruction enable **[step 3]** |
+| `[21]`    | `release_on_disable` | 1: the SM drives no pin while its CTRL enable is 0 (Section 3.6) |
+| `[31:22]` | reserved | Write 0 (read value: Section 12) |
+
+EXECCTRL resets to 0, which selects ISA v1 behaviour (Section 11). Source:
+`docs/isa-v2-proposal.md` Section 3.
+
+### 9.6 Changing configuration
 
 Configuration fields are used directly by the SM, so a change takes effect on the next
 clock, even while the SM runs. `start_addr` is used only while the SM is disabled
 (Section 3.6). To keep behaviour predictable, change CLKDIV and PINCTRL only while the SM
-is disabled.
+is disabled. Writing EXECCTRL while the SM is enabled is **undefined** **[step 2]**; write
+it only while the SM is disabled.
 
 Typical bring-up sequence:
 
 1. Reset the chip.
 2. Load the program with IMEM_WRITE.
-3. Write SMn_CLKDIV and SMn_PINCTRL while the SM is disabled.
+3. Write SMn_CLKDIV, SMn_PINCTRL and, if needed, SMn_EXECCTRL while the SM is disabled.
 4. Set the SM's bit in CTRL.
 5. Exchange data with TX_BYTES / TX_WORDS and RX_READ; poll STATUS for flow control.
 
@@ -814,6 +974,10 @@ Durations follow from Section 3.5: an instruction with delay `D` takes `1 + D` t
 The loop body (addresses 3-4) takes `1 + (1 + 14) = 16` ticks, exactly one bit. Each data
 bit is sampled in its middle, 8 ticks after its start.
 
+The timeline is relative to `t`, so it is the same in ISA v1 and ISA v2. With the input
+latency of ISA v2 (Section 3.7), `t` itself comes one clock later after the edge at the pad,
+which is negligible at 16 ticks per bit.
+
 ### 10.4 Design notes
 
 - **Back-to-back frames.** A frame lasts 10 bits. The program checks the stop bit at 9.375
@@ -834,15 +998,62 @@ bit is sampled in its middle, 8 ticks after its start.
   correctly with the transmitter up to 5 % fast and 4 % slow. The regression test
   `test_uart_rx_back_to_back` (`test/sm/test_sm_isa1.py`) covers 3 % in both directions.
 
+### 10.5 The same receiver with wrap **[step 2]**
+
+With wrap, the copy of addresses 0-2 at 10-12 is no longer needed: the wrap returns from
+`push` to the `wait` without a `jmp` and without a tick. EXECCTRL: `wrap_en = 1`,
+`wrap_bottom = 0` (`top`), `wrap_top = 9` (`good`).
+
+```
+.wrap_target
+top:
+    wait 0 pin 0              ; 0
+    set  x, 6          [15]   ; 1
+    jmp  bitloop       [6]    ; 2
+bitloop:
+    in   pins, 1              ; 3
+    jmp  x--, bitloop  [14]   ; 4
+    in   pins, 1       [13]   ; 5
+    jmp  pin, good            ; 6
+    wait 1 pin 0              ; 7
+    jmp  top                  ; 8
+good:
+    push noblock              ; 9
+.wrap
+```
+
+The program is 10 words instead of 13; its machine code is identical to addresses 0-9 of
+Section 10.2, only EXECCTRL differs. The timeline of Section 10.3 is unchanged:
+`push noblock` executes at `t+151` and the wrap makes `wait 0 pin 0` current at `t+152`.
+Source: `docs/isa-v2-proposal.md` Section 8.2.
+
 ---
 
-## 11. Planned changes (ISA v2)
+## 11. Compatibility with ISA v1
 
-The following changes are planned for the next revision of the ISA. Until they are
-implemented, the RTL, the tools and all programs follow ISA v1 as specified in this
-document.
+The instruction encoding, the opcodes and PINCTRL are unchanged. All new configuration is
+in SMn_EXECCTRL, which resets to 0. With EXECCTRL = 0 (no wrap, no side-set, pins kept
+while disabled) an ISA v1 program behaves as in ISA v1, with two exceptions caused by the
+registered input path **[step 1]**:
 
-| Area | ISA v1 behaviour | Planned for ISA v2 |
-|------|------------------|--------------------|
-| `IN pins` (Section 5.3) | Pins above 15 read as 0. | Pins wrap modulo 16 (the source is rotated by `in_base`), consistent with a relative `WAIT`. |
-| Disabled SM (Section 3.6) | Keeps driving its pins. | Under consideration: a mechanism to release an SM's pins. |
+| Area | ISA v1 | ISA v2 |
+|------|--------|--------|
+| Input latency (Section 3.7) | 2 clocks | 3 clocks |
+| `IN pins` above pin 15 (Section 5.3) | Read as 0 | Wrap to pin 0 |
+
+A program is affected only if it depends on the exact number of clocks between a pad
+change and its reaction, or reads pins across pin 15 with `IN pins`.
+
+## 12. Open points
+
+These points are not fixed by `docs/isa-v2-proposal.md`. The proposed behaviour is the one
+this document assumes; it must be confirmed against the RTL of steps 2 and 3.
+
+| # | Point | Proposed behaviour |
+|---|-------|--------------------|
+| 1 | `side_count = 3` (reserved) | Behaves as `side_count = 0`: no side-set, the delay field has 4 bits. |
+| 2 | `side_opt = 1` with `side_count = 0` (reserved) | Behaves as `side_opt = 0`, `side_count = 0` (ISA v1). |
+| 3 | Read value of EXECCTRL `[31:22]` | Reads as 0. |
+| 4 | `wrap_top < wrap_bottom` | Allowed: the rule of Section 3.2 applies unchanged, so the wrap jumps backwards or forwards. |
+| 5 | Side-set writes `pins` while the same instruction writes `pindirs` of the same pin (or the reverse) | No conflict: the two registers are written independently; the priority rule of Section 5.9 applies only within the same register. |
+| 6 | Issue-time side-set | Kept if step 3 meets the timing target; otherwise side-set is applied at execute time (fallback 1 in `docs/isa-v2-proposal.md` Section 10), and Sections 3.4 and 5.9 change accordingly. |
