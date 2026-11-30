@@ -1,0 +1,55 @@
+; i2c_master.haay - I2C master: START, STOP, byte write and read, ACK, clock stretching
+;
+; Configuration (PINCTRL):
+;   SDA = out_base = in_base     (out_count = 1, out_shiftdir = 1: MSB first)
+;   SCL = SDA + 1 = set_base     (set_count = 1)
+;   in_shiftdir = 1              (received bits enter the ISR at bit 0)
+;   SDA and SCL must be on uio pins (8..15) and need external pull-ups.
+; Open drain: the pin values stay 0 and only pindirs drives the lines:
+;   pindirs 1 = pull the line low, pindirs 0 = release it (the pull-up makes it 1).
+; CLKDIV 60 -> 100 kHz (10 ticks per bit: SCL 5 ticks low, 5 ticks high).
+;
+; Host command words (TX_WORDS, MSB first):
+;   [31:30] op: 00 BYTE, 10 START, 11 STOP
+;   [29:..] bits shifted to OUT PINDIRS in order (1 = pull SDA low)
+;   BYTE: sends 9 bits (8 data + ACK) and samples SDA at the same time. The RX FIFO
+;         receives the 9 sampled bits: [8:1] data, [0] ACK (0 = ACK).
+
+.define SCL 1                   ; relative pin: SDA + 1 (relative to in_base)
+.define RELEASE 0               ; SET pindirs: release SCL
+.define LOW 1                   ; SET pindirs: pull SCL low
+
+; --- decode the command ---
+top:
+        pull block              ; command word
+        out x, 1                ; op[31]
+        jmp !x, byte            ; 0x -> BYTE
+        out x, 1                ; op[30]
+        jmp !x, start           ; 10 -> START, 11 -> STOP
+; --- STOP (entered with SCL low) ---
+        out pindirs, 1 [4]      ; pull SDA low (host: 1)
+        set pindirs, RELEASE [4] ; release SCL
+        wait 1 pin SCL [4]      ; SCL really high (clock stretching)
+        out pindirs, 1 [4]      ; release SDA (host: 0) -> STOP
+        jmp top
+; --- START / repeated START ---
+start:
+        out pindirs, 1 [4]      ; release SDA (host: 0)
+        set pindirs, RELEASE [4] ; release SCL
+        wait 1 pin SCL [4]      ; SCL really high
+        out pindirs, 1 [4]      ; pull SDA low (host: 1) -> START
+        set pindirs, LOW [4]    ; pull SCL low
+        jmp top
+; --- BYTE: 9 bits (entered and left with SCL low) ---
+byte:
+        out x, 1                ; discard op[30]
+        set x, 8                ; 9 bits
+bitloop:
+        out pindirs, 1 [2]      ; SDA <- bit (SCL low)
+        set pindirs, RELEASE    ; release SCL
+        wait 1 pin SCL [1]      ; clock stretching
+        in pins, 1 [1]          ; sample SDA
+        set pindirs, LOW        ; pull SCL low
+        jmp x--, bitloop
+        push block              ; 9 bits -> RX FIFO
+        jmp top

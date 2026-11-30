@@ -1,0 +1,41 @@
+; spi_master.haay - SPI master: mode 0, MSB first, 6 ticks per bit
+;
+; Configuration (PINCTRL):
+;   OUT group = MOSI             (out_count = 1, out_shiftdir = 1: MSB first)
+;   SET group = SCK, CS          (set_base = SCK, CS = SCK + 1, set_count = 2)
+;   in_base   = MISO             (in_shiftdir = 1: the byte ends up in ISR[7:0])
+;   CS must be on a uio pin (8..15) with an external pull-up: a uo_out pin outputs
+;   0 while it is not driven, so CS would look active until the program starts.
+; Mode 0: SCK idles low; MOSI changes while SCK is low, MISO is read while SCK is high.
+; CLKDIV 1 -> SCK = 60 MHz / 6 = 10 MHz.
+;
+; Host (TX_WORDS, MSB first):
+;   first word "init": [31] = 1 enables the MOSI output (the OUT group has no other way)
+;   then one word per byte: [31:24] data, [23] last (1: raise CS after this byte)
+;   read one word from the RX FIFO per byte (push is blocking): received byte in [7:0]
+
+.define CS_HIGH  0b10           ; SET value: [1] = CS, [0] = SCK
+.define SCK_LOW  0b00           ; CS active (0), SCK 0
+.define SCK_HIGH 0b01           ; CS active (0), SCK 1
+
+; --- prologue: values first, then directions ---
+        set pins, CS_HIGH       ; CS inactive, SCK 0
+        set pindirs, 0b11       ; SCK and CS are outputs
+        pull block              ; init word
+        out pindirs, 1          ; MOSI is an output
+; --- one byte ---
+top:
+        pull block              ; data + last flag
+        set pins, SCK_LOW       ; CS active (no change if already active)
+        set x, 7                ; 8 bits
+bitloop:
+        out pins, 1             ; MOSI <- OSR (SCK low)
+        set pins, SCK_HIGH [1]  ; SCK rises
+        in pins, 1              ; read MISO (SCK high)
+        set pins, SCK_LOW       ; SCK falls
+        jmp x--, bitloop
+        push block              ; received byte -> RX FIFO
+        out x, 1                ; last flag
+        jmp !x, top             ; last = 0: keep CS active
+        set pins, CS_HIGH       ; last = 1: raise CS
+        jmp top
