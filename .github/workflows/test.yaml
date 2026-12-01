@@ -107,3 +107,38 @@ jobs:
         with:
           name: unit-results-${{ matrix.module }}
           path: test/${{ matrix.module }}/results.xml
+
+  # Assembler (tools/): pure Python, no simulator needed.
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    name: tools (assembler)
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v6
+
+      - name: Setup python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      # cocotb is needed because the tests compare against test/common/protoemu.py
+      - name: Install Python packages
+        shell: bash
+        run: pip install -r test/requirements.txt
+
+      - name: Run assembler tests
+        run: python -m pytest tools/tests -v --junitxml=tools/results.xml
+
+      - name: Test Summary
+        uses: test-summary/action@v2.4
+        with:
+          paths: "tools/results.xml"
+        if: always()
+
+      - name: Upload test results
+        if: success() || failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tools-results
+          path: tools/results.xml
