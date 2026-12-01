@@ -12,7 +12,7 @@
  *   uio[7:0]  SM pin 8..15  (cikis + giris; yon: uio_oe = pins_driven, reset sirasinda hepsi input)
  *   SM pin 7 cikisi fiziksel pine bagli degil (uo_out[7] MISO'ya ayrildi).
  *
- *  * SM girisleri (pins_in, 2-FF senkronize; sm.v'deki 1 flop ile toplam 3 cycle gecikme):
+ * SM girisleri (pins_in, 2-FF senkronize, 2 cycle gecikme):
  *   [3:0] = ui_in[3:0], [7] = ui_in[7], [6:4] = 0, [15:8] = uio_in
  */
 

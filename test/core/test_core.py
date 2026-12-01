@@ -305,7 +305,7 @@ async def test_uart_loopback(dut):
 
     async def loopback():
         # Pin surulmuyorsa hat pull-up ile 1 (UART idle seviyesi).
-        # Once yaz, sonra bekle: hat her cycle pinin guncel durumunu yansitir.
+        # Once yaz, sonra bekle: SM acildigi ilk cycle'da hat zaten idle olsun.
         while True:
             driven = (int(dut.pins_driven.value) >> PIN) & 1
             val = (int(dut.pins_out.value) >> PIN) & 1 if driven else 1
@@ -313,9 +313,6 @@ async def test_uart_loopback(dut):
             await FallingEdge(dut.clk)
 
     cocotb.start_soon(loopback())
-    # Pull-up'i modelle: hat SM acilmadan ONCE idle olsun. ISA v2'de girisler SM'e
-    # 3 clock gecikmeyle ulasir (2-FF + pins_rel); bu testbench'te sync yok, 1 clock.
-    await ClockCycles(dut.clk, 2, rising=False)
     msg = b"Hi!"
     cocotb.start_soon(feeder(dut, {0: msg}))
     dut.sm_en.value = 0b0011
@@ -326,4 +323,3 @@ async def test_uart_loopback(dut):
     assert got == msg
     assert int(dut.rx_overflow.value) == 0
     assert int(dut.pins_driven.value) == 1 << PIN, "Sadece pin 8 suruluyor olmali"
-

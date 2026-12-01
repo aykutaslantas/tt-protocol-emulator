@@ -1,13 +1,13 @@
 /*
- * sm.v - Protocol emulator state machine (ISA v1 + v2 registered input path)
+ * sm.v - Protocol emulator state machine (ISA v1)
  * SPDX-License-Identifier: Apache-2.0
  *
  * Instruction (16 bit): [15:12] opcode, [11:8] delay, [7:0] operand
- *   0x0 JMP   [7:6] kosul: 00 her zaman, 01 x!=0 (x--), 10 x==0, 11 pins_abs[jmp_pin]
+ *   0x0 JMP   [7:6] kosul: 00 her zaman, 01 x!=0 (x--), 10 x==0, 11 pins_in[jmp_pin]
  *             [5:0] adres
  *   0x1 WAIT  [7] beklenen seviye, [6:5] kaynak: 00 mutlak pin, 01 in_base'e gore
  *             [3:0] pin no. Kosul saglanana kadar stall.
- *   0x2 IN    [7:5] kaynak: 000 pinler (in_base'ten, 16'da sarar), 001 x, 011 sifirlar
+ *   0x2 IN    [7:5] kaynak: 000 pinler (in_base'ten), 001 x, 011 sifirlar
  *             [4:0] bit sayisi (0 = 32). Bitler ISR'a kayar.
  *   0x3 OUT   [7:5] hedef: 000 pinler, 001 x, 100 pindirs; [4:0] bit sayisi (0 = 32)
  *   0x4 PULL  [7]=0, [6] block: TX FIFO -> OSR (bos ve block=0 ise OSR <= x)
@@ -17,9 +17,6 @@
  *   Diger opcode'lar: NOP (rezerve).
  *
  * Her instruction 1 tick + delay tick surer (stall haric).
- *
- * Girisler: pins_in (project.v'de 2-FF senkron) SM icinde bir flop daha gecer
- * (pins_rel / pins_abs). Bir pin degisikligini IN/WAIT/JMP PIN 3 clock sonra gorur.
  */
 
 `default_nettype none
@@ -57,7 +54,7 @@ module sm (
     output wire        rx_push,
 
     // Pinler
-    input  wire [15:0] pins_in,       // senkronize edilmis girisler (2-FF, project.v)
+    input  wire [15:0] pins_in,       // senkronize edilmis girisler
     output wire [15:0] pins_out,
     output wire [15:0] pins_mask,     // bu SM'in gruplarindaki pinler
     output wire [15:0] pins_oe        // pindirs & mask: suren pinler
@@ -124,28 +121,10 @@ module sm (
   reg [15:0] pindirs;      // 1: sur, 0: birak (reset'te hepsi birakilir)
 
   // ---------------------------------------------------------------
-  // Registered input path (ISA v2)
-  //   pins_rel: in_base'e gore dondurulmus pinler -> IN pins, WAIT (goreli)
-  //   pins_abs: ayni gecikmeyle mutlak pinler     -> WAIT (mutlak), JMP PIN
-  // in_base kaydirmasi burada, flop'tan ONCE yapilir: IN yolundaki iki
-  // shifter'dan biri kritik yoldan cikar. Bedeli: +1 clock giris gecikmesi.
-  // Rotate: in_base + n > 16 ise 15'ten 0'a sarar (WAIT ile tutarli).
-  // in_base = 0 iken sol shift 16 olur ve 16 bitte 0 verir: rotate yine dogru.
-  // Reset'siz: project.v'deki senkronizer gibi 1 cycle'da oturur.
-  // ---------------------------------------------------------------
-  reg  [15:0] pins_rel;
-  reg  [15:0] pins_abs;
-  wire [15:0] pins_rot = (pins_in >> in_base) | (pins_in << (5'd16 - {1'b0, in_base}));
-
-  always @(posedge clk) begin
-    pins_rel <= pins_rot;
-    pins_abs <= pins_in;
-  end
-
-  // ---------------------------------------------------------------
   // WAIT kosulu
   // ---------------------------------------------------------------
-  wire       wait_lvl = wait_src[0] ? pins_rel[wait_idx] : pins_abs[wait_idx];
+  wire [3:0] wait_rel = in_base + wait_idx;             // 4 bit: 16'da sarar
+  wire       wait_lvl = wait_src[0] ? pins_in[wait_rel] : pins_in[wait_idx];
   wire       wait_ok  = wait_src[1] | (wait_lvl == wait_pol);   // 1x: rezerve, beklemez
 
   // ---------------------------------------------------------------
@@ -191,7 +170,7 @@ module sm (
   reg  [31:0] in_src;
   always @(*) begin
     case (dest)
-      3'b000:  in_src = {16'd0, pins_rel};              // in_base'ten itibaren, 16'da sarar
+      3'b000:  in_src = {16'd0, pins_in >> in_base};   // in_base'ten itibaren pinler
       3'b001:  in_src = x;
       default: in_src = 32'd0;                         // 011: sifirlar (diger: rezerve)
     endcase
@@ -210,7 +189,7 @@ module sm (
       2'b00:   jmp_taken = 1'b1;               // her zaman
       2'b01:   jmp_taken = (x != 32'd0);       // x--
       2'b10:   jmp_taken = (x == 32'd0);       // !x
-      default: jmp_taken = pins_abs[jmp_pin];  // pin
+      default: jmp_taken = pins_in[jmp_pin];   // pin
     endcase
   end
 

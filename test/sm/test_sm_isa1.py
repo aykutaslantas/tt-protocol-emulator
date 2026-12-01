@@ -299,32 +299,3 @@ async def test_uart_rx_back_to_back(dut):
         got = [(p >> 24) & 0xFF for p in b.pushes]
         dut._log.info(f"bitisik, hata {err:+.0%}: {bytes(got).hex()}")
         assert got == data, f"bitisik, hata {err:+.0%}: {bytes(got).hex()} != {bytes(data).hex()}"
-
-@cocotb.test()
-async def test_input_latency(dut):
-    """ISA v2: girisler SM icinde 1 flop daha gecer (pins_abs/pins_rel).
-    Pin dusen kenarda degisir; WAIT 2. yukselen kenarda gecer, SET 3.'de yazar."""
-    prog = [WAIT(1, 2, WAIT_GPIO),   # 0: pin 2 = 1 bekle
-            SET_PINS(1),             # 1
-            JMP(2)]                  # 2: dur
-    b = await setup(dut, prog, set_count=1)
-    await ClockCycles(dut.clk, 10, rising=False)
-    assert int(dut.pc_o.value) == 0
-
-    b.set_pin(2, 1)                              # dusen kenar F0
-    await ClockCycles(dut.clk, 2, rising=False)  # F2: R1 pins_abs, R2 WAIT execute
-    assert pin_out(dut, 0) == 0, "giris gecikmesi 1 clock'tan kisa (v1 davranisi?)"
-    await ClockCycles(dut.clk, 1, rising=False)  # F3: R3 SET execute
-    assert pin_out(dut, 0) == 1, "WAIT beklenen clock'ta gecmedi"
-
-@cocotb.test()
-async def test_in_pins_wraps(dut):
-    """ISA v2: IN pins 15'ten 0'a sarar (rotate). in_base=14, 4 bit: pin 14, 15, 0, 1."""
-    prog = [IN_PINS(4),              # 0
-            PUSH(),                  # 1
-            JMP(2)]                  # 2: dur
-    pins = (1 << 15) | (1 << 0)      # pin14=0, pin15=1, pin0=1, pin1=0
-    b = await setup(dut, prog, pins_init=pins, in_base=14, in_shiftdir=1)
-    await ClockCycles(dut.clk, 10, rising=False)
-    assert len(b.pushes) == 1, f"push sayisi {len(b.pushes)}"
-    assert b.pushes[0] == 0b0110, f"ISR={b.pushes[0]:#x}, beklenen 0x6 (v1: 0x2)"
