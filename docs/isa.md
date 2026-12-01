@@ -227,14 +227,75 @@ release an SM's pins is under consideration for ISA v2 (Section 11).
 
 ### 3.7 Pin timing at the chip boundary
 
-- **Outputs.** The pin values and output enables of all SMs are merged and registered once
-  more before they reach the pads (`src/core.v:187-193`). A pin written by an instruction
-  changes at the pad one clock after the SM's own `pins` or `pindirs` register changes.
-- **Inputs.** SM inputs pass through a two-flip-flop synchronizer at the top level
-  (`src/project.v:51-57`). An SM sees an input change two clocks after it occurs at the pad,
-  plus the wait for the next tick.
+The latencies in this section are part of the ISA: they are fixed, identical for every SM
+and every pin, and programs may rely on them. A change to them is a change of the ISA.
 
-These latencies are fixed and identical for every SM.
+- **Input latency: 2 clocks.** SM inputs pass through a two-flip-flop synchronizer at the
+  top level (`src/project.v:51-57`). A level that is present at the pad before rising edge
+  `e1` is captured by the first stage at `e1` and is seen by the SMs from `e2` on. The first
+  tick that can act on it is the one at `e3` (`src/sm.v:140`), or later if the SM's next
+  tick comes later.
+- **Output latency: 1 clock.** The pin values and output enables of all SMs are merged and
+  registered once more before they reach the pads (`src/core.v:187-193`). An instruction
+  that writes `pins` or `pindirs` on the tick at edge `e` changes the pad at edge `e + 1`.
+
+The figures count clock edges inside the chip. Pad and board delays come on top of them
+and are not part of the ISA.
+
+#### Reaction time
+
+The reaction time is the time from a change at an input pad to the resulting change at an
+output pad. In ISA v1 a pin can only be written by an instruction that executes after the
+input was seen, so the shortest reaction is a `WAIT` followed by an instruction that writes
+the pin:
+
+```
+    wait 1 pin 0 [D]     ; stalled until relative input pin 0 is high
+    set  pins, 1         ; the reaction
+```
+
+Timeline with a tick on every clock (`P = 1`, `D = 0`):
+
+| Edge | Event | Source |
+|------|-------|--------|
+| (pad) | Input pin goes high, `a` clocks before `e1` (`0 < a <= 1`) | |
+| `e1` | First synchronizer stage captures the new level | `src/project.v:54` |
+| `e2` | Second stage: the SMs see the new level | `src/project.v:55` |
+| `e3` | `wait` executes (stall condition false) | `src/sm.v:140` |
+| `e4` | `set pins, 1` executes: the SM's `pins` register changes | `src/sm.v:140` |
+| `e5` | Output register: the output pad changes | `src/core.v:192` |
+
+For a tick period of `P` clocks and a delay `D` on the `WAIT`, with the `WAIT` already
+stalled when the input changes:
+
+```
+t_react = a + 1 + w + (1 + D) * P + 1    clocks,    0 < a <= 1,    1 <= w <= P
+```
+
+- `a + 1`: synchronizer (input pad to `e2`);
+- `w`: wait from `e2` for the next tick, on which the `WAIT` executes;
+- `(1 + D) * P`: the `WAIT` and its delay, until the next instruction executes;
+- `1`: output register.
+
+With `D = 0` the reaction time lies between `P + 3` clocks (exclusive) and `2P + 3` clocks
+(inclusive). With a fractional divider (Section 3.1) use `P = clkdiv_int + 1` for the upper
+bound. At 60 MHz:
+
+| `clkdiv_int` (`P`) | Reaction time, clocks | Reaction time at 60 MHz |
+|--------------------|-----------------------|-------------------------|
+| 0 or 1 (1) | 4 to 5 | 66.7 to 83.3 ns |
+| 4 | 7 to 11 | 116.7 to 183.3 ns |
+| 7 | 10 to 17 | 166.7 to 283.3 ns |
+
+Notes:
+
+- **Polling.** A `jmp pin` loop samples the input only when the `jmp pin` executes. The wait
+  `w` then ranges up to the length of the loop in clocks instead of `P`.
+- **Busy SM.** If the input changes while the SM is still before the `WAIT` (in an earlier
+  instruction or its delay), the reaction starts when the `WAIT` becomes current.
+- **Minimum pulse width.** An input level held for at least `P` clocks spans `P` rising
+  edges, so it is in the synchronizer output on at least one tick and a stalled `WAIT` sees
+  it. A shorter pulse may be missed. With a fractional divider use `P = clkdiv_int + 1`.
 
 ---
 
