@@ -5,7 +5,7 @@ from collections import deque
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 
 # ======================================================================
 # Mini assembler: ISA v0 encoding
@@ -76,8 +76,9 @@ async def bus_model(dut, prog, fifo):
     """
     while True:
         await FallingEdge(dut.clk)
-        pc = int(dut.pc_o.value)
-        dut.instr.value = prog[pc] if pc < len(prog) else NOP
+        await Timer(1, unit="ns")    # prefetch: testin dusen kenarda surdugu en vb. otursun
+        a = int(dut.imem_addr.value)
+        dut.instr.value = prog[a] if a < len(prog) else NOP
         if fifo:
             dut.tx_empty.value = 0
             dut.tx_data.value = fifo[0]
@@ -109,6 +110,9 @@ async def start_sm(dut, prog, fifo=None, period_ps=10_000, **cfg):
     await ClockCycles(dut.clk, 2)
 
     cocotb.start_soon(bus_model(dut, prog, fifo))
+    # Prefetch: SM acilmadan once imem modeli calismali ki instr_q, imem[start_addr]
+    # ile dolsun (gercek cipte host CTRL'u programdan cok sonra yazar).
+    await ClockCycles(dut.clk, 2, rising=False)
     dut.en.value = 1
     return fifo
 

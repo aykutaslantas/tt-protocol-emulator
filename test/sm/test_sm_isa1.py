@@ -14,7 +14,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge, Timer
 
 from protoemu import (NOP, SET_PINS, SET_X, OUT_PINDIRS, PULL, JMP, COND_PIN,
                       WAIT, WAIT_GPIO, WAIT_PIN, IN_PINS, IN_X, IN_NULL, PUSH,
@@ -32,11 +32,14 @@ class Bench:
         self.pushes = []               # (rx_data) listesi
 
     async def imem(self):
-        """Her dusen kenarda pc'ye karsilik gelen instruction'i ver (kombinasyonel okuma gibi)."""
+        """Kombinasyonel imem taklidi: imem_addr'deki instruction'i ver (prefetch).
+        imem_addr testin dusen kenarda surdugu girislere de bagli (JMP PIN -> pins_in),
+        o yuzden dusen kenardan 1 ns SONRA okunur: girisler oturmus, yukselen kenar 4 ns uzakta."""
         while True:
             await FallingEdge(self.dut.clk)
-            pc = int(self.dut.pc_o.value)
-            self.dut.instr.value = self.prog[pc] if pc < len(self.prog) else NOP
+            await Timer(1, unit="ns")
+            a = int(self.dut.imem_addr.value)
+            self.dut.instr.value = self.prog[a] if a < len(self.prog) else NOP
 
     async def rx_monitor(self):
         # rx_push ve rx_data KOMBINASYONEL: FIFO bunlari yukselen kenarda, kenardan
@@ -299,3 +302,32 @@ async def test_uart_rx_back_to_back(dut):
         got = [(p >> 24) & 0xFF for p in b.pushes]
         dut._log.info(f"bitisik, hata {err:+.0%}: {bytes(got).hex()}")
         assert got == data, f"bitisik, hata {err:+.0%}: {bytes(got).hex()} != {bytes(data).hex()}"
+
+
+@cocotb.test()
+async def test_prefetch_first_instruction(dut):
+    """Prefetch: SM acildigi ilk clock'ta start_addr'daki instruction calisir (v1 ile ayni).
+    instr_q SM kapaliyken imem[start_addr] ile dolmazsa bu test bozulur."""
+    prog = [JMP(0), JMP(1), JMP(2),
+            SET_PINS(1),             # 3: start_addr
+            JMP(4)]
+    b = await setup(dut, prog, start_addr=3)     # dusen kenar F0'da en=1 ile doner
+    assert pin_out(dut, 0) == 0
+    await ClockCycles(dut.clk, 1, rising=False)  # F1: R1'de SET execute
+    assert pin_out(dut, 0) == 1, "ilk clock'ta start_addr'daki instruction calismadi"
+
+
+@cocotb.test()
+async def test_prefetch_imem_change_while_disabled(dut):
+    """SM kapaliyken imem degisirse, SM acildigi ilk clock'ta YENI instruction calisir."""
+    prog = [SET_PINS(1), JMP(1)]
+    b = await setup(dut, prog)
+    await ClockCycles(dut.clk, 5, rising=False)
+    assert pin_out(dut, 0) == 1
+    dut.en.value = 0
+    b.prog[0] = SET_PINS(0)                      # host'un IMEM_WRITE'i gibi
+    await ClockCycles(dut.clk, 3, rising=False)
+    assert pin_out(dut, 0) == 1                  # kapaliyken pinler korunur
+    dut.en.value = 1
+    await ClockCycles(dut.clk, 1, rising=False)
+    assert pin_out(dut, 0) == 0, "eski instruction calisti (instr_q tazelenmedi)"

@@ -1,5 +1,5 @@
 /*
- * sm.v - Protocol emulator state machine (ISA v1)
+ * sm.v - Protocol emulator state machine (ISA v1, next-PC prefetch)
  * SPDX-License-Identifier: Apache-2.0
  *
  * Instruction (16 bit): [15:12] opcode, [11:8] delay, [7:0] operand
@@ -17,6 +17,12 @@
  *   Diger opcode'lar: NOP (rezerve).
  *
  * Her instruction 1 tick + delay tick surer (stall haric).
+ *
+ * Fetch (next-PC prefetch): imem, bir SONRAKI clock'ta gecerli olacak PC ile
+ * okunur (imem_addr) ve sonuc instr_q flop'una yazilir. Boylece instr_q her
+ * zaman imem[pc]'yi tutar ve decode/execute imem okumasini beklemez. Program
+ * acisindan zamanlama v1 ile birebir aynidir (JMP aninda etki eder).
+ * Kural: imem SM calisirken yazilmamali (yazilirsa davranis tanimsiz).
  */
 
 `default_nettype none
@@ -40,8 +46,9 @@ module sm (
     input  wire [3:0]  jmp_pin,       // JMP PIN'in baktigi pin (mutlak)
 
     // Instruction memory
-    output wire [5:0]  pc_o,
-    input  wire [15:0] instr,
+    output wire [5:0]  pc_o,          // o anki PC (gozlem/test icin)
+    output wire [5:0]  imem_addr,     // imem okuma adresi: bir sonraki instruction
+    input  wire [15:0] instr,         // imem[imem_addr] (combinational)
 
     // TX FIFO (host -> SM)
     input  wire [31:0] tx_data,
@@ -95,18 +102,21 @@ module sm (
 
   // ---------------------------------------------------------------
   // Blok 2: Decode (instruction alanlari)
+  // instr_q = imem[pc]: imem'den bir clock ONCE (imem_addr ile) okunmus hali.
   // ---------------------------------------------------------------
-  wire [3:0] opcode   = instr[15:12];
-  wire [3:0] delay    = instr[11:8];
-  wire [2:0] dest     = instr[7:5];   // SET/OUT hedefi, IN kaynagi
-  wire [4:0] imm5     = instr[4:0];   // SET: sabit, OUT/IN: bit sayisi
-  wire [1:0] jmp_cond = instr[7:6];
-  wire [5:0] jmp_addr = instr[5:0];
-  wire       pp_push  = instr[7];     // PUSH/PULL secimi
-  wire       pp_blk   = instr[6];
-  wire       wait_pol = instr[7];
-  wire [1:0] wait_src = instr[6:5];
-  wire [3:0] wait_idx = instr[3:0];
+  reg  [15:0] instr_q;
+
+  wire [3:0] opcode   = instr_q[15:12];
+  wire [3:0] delay    = instr_q[11:8];
+  wire [2:0] dest     = instr_q[7:5];   // SET/OUT hedefi, IN kaynagi
+  wire [4:0] imm5     = instr_q[4:0];   // SET: sabit, OUT/IN: bit sayisi
+  wire [1:0] jmp_cond = instr_q[7:6];
+  wire [5:0] jmp_addr = instr_q[5:0];
+  wire       pp_push  = instr_q[7];     // PUSH/PULL secimi
+  wire       pp_blk   = instr_q[6];
+  wire       wait_pol = instr_q[7];
+  wire [1:0] wait_src = instr_q[6:5];
+  wire [3:0] wait_idx = instr_q[3:0];
 
   // ---------------------------------------------------------------
   // Register'lar
@@ -194,11 +204,36 @@ module sm (
   end
 
   // ---------------------------------------------------------------
+  // Fetch: PC ve instr_q
+  //   seq_pc: bu instruction execute olursa PC'nin alacagi deger.
+  //   imem_addr: SM kapaliyken start_addr, calisirken seq_pc.
+  //   instr_q sadece PC degistiginde (execute) ya da SM kapaliyken yuklenir;
+  //   stall/delay sirasinda PC ile birlikte sabit kalir. Boylece stall, imem
+  //   adres yoluna degil sadece son 2:1 mux'a girer.
+  //   instr_q reset'siz: SM kapaliyken her clock imem[start_addr] ile dolar.
+  // ---------------------------------------------------------------
+  wire [5:0] seq_pc = (opcode == OP_JMP && jmp_taken) ? jmp_addr : pc + 6'd1;
+  assign imem_addr  = en ? seq_pc : start_addr;
+
+  always @(posedge clk) begin
+    if (!en || exec)
+      instr_q <= instr;
+  end
+
+  always @(posedge clk) begin
+    if (!rst_n)
+      pc <= 6'd0;
+    else if (!en)
+      pc <= start_addr;
+    else if (exec)
+      pc <= seq_pc;
+  end
+
+  // ---------------------------------------------------------------
   // Blok 3 + 5: Delay sayaci ve execute
   // ---------------------------------------------------------------
   always @(posedge clk) begin
     if (!rst_n) begin
-      pc        <= 6'd0;
       x         <= 32'd0;
       osr       <= 32'd0;
       osr_cnt   <= 6'd0;
@@ -207,14 +242,13 @@ module sm (
       pins      <= 16'd0;
       pindirs   <= 16'd0;
     end else if (!en) begin
-      pc        <= start_addr;
       delay_cnt <= 4'd0;
     end else if (tick) begin
       if (delay_cnt != 4'd0) begin
         delay_cnt <= delay_cnt - 4'd1;       // bekleme devam ediyor
       end else if (!stall) begin
         delay_cnt <= delay;                  // bu instruction'in delay'i
-        pc        <= pc + 6'd1;              // varsayilan; JMP ezebilir
+                                             // (PC: yukaridaki fetch blogu)
 
         case (opcode)
           OP_SET: begin
@@ -251,8 +285,7 @@ module sm (
           end
 
           OP_JMP: begin
-            if (jmp_cond == 2'b01) x <= x - 32'd1;
-            if (jmp_taken)         pc <= jmp_addr;
+            if (jmp_cond == 2'b01) x <= x - 32'd1;   // hedef: fetch blogu (seq_pc)
           end
 
           default: ;                         // WAIT (stall ile cozuldu) ve rezerve: NOP
