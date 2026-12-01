@@ -1,0 +1,49 @@
+; cec.haay - HDMI-CEC initiator: start bit and 10-bit blocks (8 data + EOM + ACK)
+;
+; Configuration (PINCTRL):
+;   OUT group = SET group = in_base = CEC pin  (out_count = 1, set_count = 1)
+;   out_shiftdir = 1, in_shiftdir = 1          (MSB first, as on the wire)
+;   CEC must be on a uio pin (8..15) with an external pull-up (open drain: pindirs 1
+;   pulls the line low, pindirs 0 releases it; the pin value stays 0).
+; One tick = 50 us: CLKDIV 2000 at 40 MHz.
+;
+; Host command words (TX_WORDS, MSB first):
+;   [31] = 1: START bit (no RX word).
+;   [31] = 0: BLOCK. [30:21] = inverted bits: data 7..0, EOM, ACK (1 = keep the line
+;             low = send 0). An initiator sends ACK as 1 (host bit 0).
+;             RX [9:0] = the 10 bits sampled on the line: [9:2] data, [1] EOM, [0] ACK.
+;             ACK = 0: a follower acknowledged (directly addressed message).
+;             Sampled data that differs from the sent data means lost arbitration.
+; The host queues the words of a frame back to back and waits for the signal free time
+; before a new frame.
+;
+; Timing (ms): start bit low 3.7, period 4.5. Data bit period 2.4; low 0.6 for a 1,
+; 1.5 for a 0; sampled at 1.05. The work between blocks runs inside the high phase of
+; the ACK bit, so every bit period is exact.
+
+top:
+        pull block              ; command word
+        out x, 1                ; [31]: 1 = START
+        jmp !x, data
+; --- START bit ---
+        set pindirs, 1 [8]      ; low: 9 ticks ...
+        set x, 3                ;      + 1
+slow:   jmp x--, slow [15]      ;      + 64 = 74 ticks = 3.7 ms
+        set pindirs, 0 [10]     ; high: 11 ticks, + 5 until the first bit = 16 (0.8 ms)
+        jmp top
+; --- BLOCK: bits 9..1 in the loop, ACK after it ---
+data:
+        set x, 8
+bit:
+        set pindirs, 1 [11]     ;  0: line low 0.6 ms
+        out pindirs, 1 [8]      ; 12: release for a 1, keep low for a 0
+        in pins, 1 [8]          ; 21: sample at 1.05 ms
+        set pindirs, 0 [15]     ; 30: release (1.5 ms)
+        jmp x--, bit [1]        ; 46: period 48 ticks = 2.4 ms
+; ACK bit
+        set pindirs, 1 [11]
+        out pindirs, 1 [8]
+        in pins, 1 [8]          ; ACK: 0 = acknowledged
+        set pindirs, 0 [11]     ; 30: release; the next 6 ticks run the next command:
+        push block              ; 42
+        jmp top                 ; 43  (top 44, 45, 46; set x or set pindirs at 47)
