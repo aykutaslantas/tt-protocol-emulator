@@ -1,0 +1,40 @@
+; uart_rx.haay - UART receiver: 8N1, LSB first, 16 ticks per bit (16x oversampling)
+;
+; Configuration (PINCTRL):
+;   in_base  = RX pin      (wait and in refer to this pin)
+;   jmp_pin  = RX pin      (stop bit check)
+;   in_shiftdir = 0        (shift right: the byte ends up in ISR[31:24])
+;   OUT and SET groups unused (out_count = 0, set_count = 0)
+; CLKDIV: clk / (16 * baud). Example: 115200 baud at 60 MHz -> 32 + 141/256.
+; Host: RX_READ, one word per byte; byte = word >> 24.
+; If the stop bit is 0 (framing error), the byte is dropped and the program
+; waits for the line to return to idle.
+;
+; Timing (t = the tick on which the start bit is seen):
+;   t+24  middle of bit 0 (1.5 bits), then one bit every 16 ticks
+;   t+136 bit 7 (8.5 bits)
+;   t+150 stop bit check (9.375 bits)
+;   t+152 ready for the next start bit (9.5 bits)
+; Also works with back-to-back frames (no idle time between them):
+; see docs/isa.md, Section 10.
+
+.define RX 0                    ; relative pin: in_base
+
+top:
+        wait 0 pin RX           ; falling edge of the start bit
+        set x, 6 [15]           ; loop runs 7 times: bits 0..6
+        jmp bitloop [6]         ; padding up to the middle of bit 0
+bitloop:
+        in pins, 1              ; sample in the middle of the bit
+        jmp x--, bitloop [14]   ; one iteration = 16 ticks = 1 bit
+        in pins, 1 [13]         ; bit 7: the shorter delay moves the stop check earlier
+        jmp pin, good           ; stop bit 1 -> valid frame
+        wait 1 pin RX           ; framing error: wait until the line is idle
+        jmp top                 ;   and drop the byte
+good:
+        push noblock            ; byte -> RX FIFO
+; Copy of 'top': a 'jmp top' would cost one tick, which back-to-back frames
+; cannot spare.
+        wait 0 pin RX
+        set x, 6 [15]
+        jmp bitloop [6]
