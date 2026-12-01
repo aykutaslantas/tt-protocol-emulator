@@ -29,10 +29,12 @@ ROM = OneWireTarget.make_rom(0x2D, 0x0123456789AB)
 # 1. Model
 # ======================================================================
 def test_crc8_known_value():
-    """1-Wire CRC8: bir ROM'un 8. byte'i ilk 7'nin CRC'si; butun ROM'un CRC'si 0."""
+    """1-Wire CRC8 (CRC-8/MAXIM): standart kontrol degeri "123456789" -> 0xA1; bilinen bir
+    ROM'un 8. byte'i ilk 7'nin CRC'si; CRC'si eklenmis verinin CRC'si 0."""
+    assert crc8(b"123456789") == 0xA1
+    assert crc8(bytes([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00])) == 0xA2
     assert crc8(ROM) == 0
     assert crc8(b"") == 0
-    assert crc8(bytes([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00])) == 0xA2
 
 
 def test_bad_rom_rejected():
