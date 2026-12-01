@@ -1,0 +1,149 @@
+# Protocol Emulator instruction set simulator
+
+`tools/iss.py` is a clock-accurate model of one state machine (SM). It runs the same
+machine code as the chip and produces, clock by clock, the same register values and pin
+levels that the chip's SM must produce.
+
+The model is written from the specification, [isa.md](isa.md), and not from the RTL. This
+independence is the point of the model: when the RTL and the model are run side by side
+on the same program and inputs, any difference is a bug in the RTL, in the model, or in
+the specification. Each behaviour in the source carries a reference to the section of
+isa.md it implements.
+
+The simulator is a single Python file that needs only the Python standard library (the
+command line also uses the assembler, `tools/asm.py`). It is tested with Python 3.11 and
+3.12.
+
+## Scope
+
+| Modelled | isa.md |
+|----------|--------|
+| Registers `pc`, `x`, `osr`, `isr`, `pins`, `pindirs` and the delay counter | 2.1 |
+| CLKDIV and PINCTRL fields, OUT and SET pin groups, output enable | 8.2, 8.3, 9.3, 9.4 |
+| Fractional clock divider | 3.1 |
+| Execution, delay, stall, enable and disable | 3.2 - 3.6 |
+| All instructions, including reserved opcodes, sources and destinations | 4, 5 |
+| Shift directions and a bit count of 0 | 6 |
+| TX and RX FIFOs, overflow flags | 7, 9.2 |
+| Input synchronizer and output register latency | 3.7 |
+
+Not modelled: the SPI host interface (the model is driven through Python calls), the
+merging of several SMs on one pin, and the pad differences between pins (a test bench
+models them, see `tools/tests/test_iss_programs.py`).
+
+## Time model
+
+One call of `step()` is one rising clock edge.
+
+- Host calls made between two `step()` calls (`set_clkdiv`, `set_pinctrl`, `enable`,
+  `tx_push`, `rx_pop`, `clear_tx_overflow`, `clear_rx_overflow`) act like a host register
+  written before the edge, or a request sampled at the edge: the SM uses the new value on
+  the next `step()`.
+- The `pins` argument of `step()` is the value at the inputs at that edge.
+- `step()` returns the register values after the edge as a `State`.
+
+The two latencies of isa.md Section 3.7 are parameters:
+
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `input_latency` | 2 | `pins` is the value at the input pads; the SM sees it 2 edges later. Use 0 to give the SM's own input directly. |
+| `output_latency` | 1 | `pad_out` and `pad_oe` follow the SM's `pins` and output enables one clock later. Use 0 to make them equal. |
+
+With the defaults, the model reproduces the reaction time and minimum pulse width of
+isa.md Section 3.7 exactly. The synchronizer stages start at 0; run a few clocks with the
+SM disabled before enabling it, as the host does on the chip.
+
+## Library use
+
+```python
+import sys
+sys.path.insert(0, "tools")
+import asm
+from iss import Sm
+
+prog = asm.assemble_file("tools/programs/uart_tx.haay")
+sm = Sm()                                   # input_latency=2, output_latency=1
+sm.imem_write(0, prog.words)
+sm.set_clkdiv(1 << 16)                      # one tick per clock
+sm.set_pinctrl((1 << 4) | (1 << 13) | (prog.labels["entry"] << 17))   # TX = pin 0
+sm.step(); sm.step()                        # disabled: inputs settle, pc = start_addr
+sm.enable()
+sm.tx_push(0x4B)
+for _ in range(100):
+    st = sm.step(pins=0)
+    print(st.cycle, st.pc, st.pad_out & 1)
+```
+
+`State` fields:
+
+| Field | Meaning |
+|-------|---------|
+| `cycle` | Number of clocks since the model was created or reset |
+| `en`, `tick`, `executed`, `stalled` | Enable, and what happened at this edge |
+| `pins_in` | The input vector the SM used at this edge (after the input latency) |
+| `pc`, `x`, `osr`, `isr`, `pins`, `pindirs`, `delay` | SM registers after the edge |
+| `oe` | Output enables: `pindirs & (out_mask \| set_mask)` |
+| `pad_out`, `pad_oe` | Values at the pads (after the output latency); an undriven pin reads 0 |
+| `tx_level`, `rx_level`, `tx_overflow`, `rx_overflow` | FIFO state |
+
+Other methods: `run(cycles, pins)` (pins may be a function of the clock number),
+`reset()` (everything except the instruction memory, isa.md 2.3), and the properties
+`clkdiv` and `pinctrl`, which return the decoded fields.
+
+Executing an instruction memory address that was never written raises `IssError`: on
+the chip its content would be undefined.
+
+## Command line
+
+```
+python tools/iss.py PROGRAM.haay [--clkdiv INT[:FRAC]] [--pinctrl VALUE] [--start LABEL]
+                                 [--tx WORD ...] [--pins VALUE] [--cycles N] [--all]
+```
+
+| Option | Meaning |
+|--------|---------|
+| `--clkdiv` | Tick period, `INT` or `INT:FRAC` with `FRAC` in 1/256 clock (default 1) |
+| `--pinctrl` | SMn_PINCTRL value (default 0) |
+| `--start` | Label to start from; replaces `start_addr` |
+| `--tx` | Words for the TX FIFO, pushed while it is not full |
+| `--pins` | Constant value of the 16 input pads (default 0) |
+| `--cycles` | Number of clocks to run (default 100) |
+| `--all` | Print every clock, not only clocks on which an instruction executes |
+
+Example: the UART transmitter on pin 0, sending `0x4B`:
+
+```
+$ python tools/iss.py tools/programs/uart_tx.haay --start entry --pinctrl 0x2010 --tx 0x4B --cycles 30
+ clock  pc  instruction                     x      osr      isr pins dirs  pad
+     3   8  set pins, 1              00000000 00000000 00000000 0001 0000 0000
+     4   9  set pindirs, 1           00000000 00000000 00000000 0001 0001 0000
+     5  10  jmp 0                    00000000 00000000 00000000 0001 0001 0001
+     6   0  set pins, 1              00000000 00000000 00000000 0001 0001 0001
+     7   1  pull block               00000000 0000004B 00000000 0001 0001 0001
+     8   2  set pins, 0 [6]          00000000 0000004B 00000000 0000 0001 0001
+    15   3  set x, 7                 00000007 0000004B 00000000 0000 0001 0000
+    16   4  out pins, 1 [6]          00000007 00000025 00000000 0001 0001 0000
+    23   5  jmp x--, 4               00000006 00000025 00000000 0001 0001 0001
+    ...
+```
+
+The `pad` column changes one clock after `pins` (output latency), and the start bit lasts
+8 clocks: `set pins, 0 [6]` plus the following `set x, 7`.
+
+## Tests
+
+```
+python -m pytest tools/tests
+```
+
+- `test_iss.py`: one test per rule of isa.md, with the section in each docstring: field
+  decoding, clock divider, delay and stall, every instruction and its corner cases, FIFO
+  interactions, input and output latency, the reaction time and minimum pulse width of
+  Section 3.7.
+- `test_iss_programs.py`: the programs in `tools/programs/` run on the model at chip
+  level against device models written from the program headers: a UART receiver and
+  transmitter (including back-to-back frames at -4.5 % and +3.5 % baud error and a framing
+  error), an SPI mode 0 target, and an I2C target with clock stretching.
+
+The tests were checked by mutation: each rule of the model was broken on purpose, one at
+a time, and the tests failed for every change that alters observable behaviour.

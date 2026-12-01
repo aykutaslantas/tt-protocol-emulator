@@ -1,0 +1,681 @@
+# SPDX-License-Identifier: Apache-2.0
+"""
+ISS testleri (pytest): python -m pytest tools/tests
+
+Her testin beklenen degeri docs/isa.md'deki bir cumleden gelir (testin docstring'inde
+bolum numarasi). RTL'e bakilmaz: RTL ile karsilastirma lockstep testinin isi.
+
+  1. Konfigurasyon alanlari (isa.md 9.3, 9.4) ve pin gruplari (8.2)
+  2. Clock divider (3.1)
+  3. Execute, delay, enable/disable (3.2, 3.3, 3.6, 5.8)
+  4. FIFO'lar (7.1, 9.2)
+  5. Giris / cikis gecikmesi (3.7)
+  6. Instruction'lar (5.1 - 5.8), shift yonleri (6), cikis enable (8.3)
+  7. Zamanlama: stall + delay suresi (3.5), tepki suresi ve min darbe (3.7)
+"""
+
+import pathlib
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import asm                       # noqa: E402
+import iss                       # noqa: E402
+from iss import Sm               # noqa: E402
+
+NOP = 0xF000                     # rezerve opcode: 1 tick'lik NOP (isa.md 5.8)
+
+
+def clkdiv(integer, frac=0):
+    return (integer << 16) | (frac << 8)
+
+
+def nop_sm(clkdiv_word=clkdiv(1), start=0, **kw):
+    """Her adresi NOP olan, calisan bir SM."""
+    sm = Sm(**kw)
+    sm.imem_write(0, [NOP] * iss.IMEM_WORDS)
+    sm.set_clkdiv(clkdiv_word)
+    sm.set_pinctrl(start << 17)
+    sm.step()                    # kapaliyken bir clock: pc <- start_addr
+    sm.enable()
+    return sm
+
+
+def tick_cycles(sm, n):
+    """Sonraki n clock'tan tick olanlarin, enable'dan itibaren 1'den sayilan sirasi."""
+    return [i + 1 for i, st in enumerate(sm.run(n)) if st.tick]
+
+
+# ======================================================================
+# 1. Konfigurasyon alanlari
+# ======================================================================
+def test_pinctrl_fields():
+    """isa.md 9.4: her alan kendi bitlerinden okunur."""
+    word = (0x5 | (12 << 4) | (0x9 << 9) | (6 << 13) | (1 << 16) | (0x2A << 17)
+            | (0xB << 23) | (0xD << 27) | (1 << 31))
+    p = iss.PinCtrl.decode(word)
+    assert (p.out_base, p.out_count, p.set_base, p.set_count) == (5, 12, 9, 6)
+    assert (p.out_shiftdir, p.start_addr, p.in_base, p.jmp_pin, p.in_shiftdir) == \
+        (1, 0x2A, 0xB, 0xD, 1)
+
+
+def test_clkdiv_fields():
+    """isa.md 9.3: [31:16] int, [15:8] frac, [7:0] yok sayilir."""
+    c = iss.ClkDiv.decode(0x1234_56FF)
+    assert (c.integer, c.frac) == (0x1234, 0x56)
+
+
+@pytest.mark.parametrize("base,count,mask", [
+    (0, 1, 0x0001),
+    (3, 4, 0x0078),
+    (14, 4, 0xC000),             # grup sarmaz: 16, 17 dahil degil (isa.md 8.2)
+    (0, 16, 0xFFFF),
+    (0, 0, 0x0000),
+])
+def test_group_mask(base, count, mask):
+    assert iss._group_mask(base, count) == mask
+
+
+def test_out_count_above_16_acts_as_16():
+    """isa.md 8.2: out_count 16 ustu 16 gibi."""
+    p = iss.PinCtrl.decode(31 << 4)
+    assert p.out_mask == 0xFFFF
+
+
+# ======================================================================
+# 2. Clock divider
+# ======================================================================
+@pytest.mark.parametrize("integer", [0, 1])
+def test_divider_every_clock(integer):
+    """isa.md 3.1: clkdiv_int 0 ya da 1, frac 0: her clock tick."""
+    sm = nop_sm(clkdiv(integer))
+    assert tick_cycles(sm, 5) == [1, 2, 3, 4, 5]
+
+
+def test_divider_integer():
+    """isa.md 3.1: frac 0 ise her periyot tam clkdiv_int clock; ilk tick clkdiv_int'inci clock'ta."""
+    sm = nop_sm(clkdiv(3))
+    assert tick_cycles(sm, 12) == [3, 6, 9, 12]
+
+
+def test_divider_frac_ignored_when_int_zero():
+    """isa.md 3.1 tablo: clkdiv_int 0, frac ne olursa olsun her clock tick."""
+    sm = nop_sm(clkdiv(0, 0x80))
+    assert tick_cycles(sm, 6) == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize("integer,frac", [(1, 0x40), (2, 0x80), (65, 26), (3, 0xFF)])
+def test_divider_fractional_average(integer, frac):
+    """isa.md 3.1: periyotlar int ve int+1; 256 tick'in ortalamasi tam int + frac/256."""
+    sm = nop_sm(clkdiv(integer, frac))
+    ticks = tick_cycles(sm, 256 * (integer + 1) + 10)[:257]
+    periods = [b - a for a, b in zip(ticks, ticks[1:])]
+    assert set(periods) <= {integer, integer + 1}
+    assert sum(periods) == 256 * integer + frac
+
+
+def test_divider_edge_deviation_below_one_clock():
+    """isa.md 3.1: tek bir tick'in ideal konumdan sapmasi 1 clock'tan az."""
+    integer, frac = 2, 0x55
+    sm = nop_sm(clkdiv(integer, frac))
+    ticks = tick_cycles(sm, 2000)
+    period = integer + frac / 256
+    first = ticks[0]
+    for k, t in enumerate(ticks):
+        assert abs(t - (first + k * period)) < 1
+
+
+def test_divider_restarts_after_disable():
+    """isa.md 3.1: kapaliyken divider baslangic durumunda; acilinca ilk tick yine clkdiv_int'inci clock."""
+    sm = nop_sm(clkdiv(4))
+    sm.run(6)                    # tick 4'te, sayac ortada
+    sm.enable(False)
+    sm.run(3)
+    sm.enable()
+    assert tick_cycles(sm, 8) == [4, 8]
+
+
+# ======================================================================
+# 3. Execute, delay, enable/disable
+# ======================================================================
+def test_nop_executes_every_tick():
+    """isa.md 3.2, 5.8: 0xF000 bir tick'lik NOP; pc her tick bir artar."""
+    sm = nop_sm(clkdiv(1))
+    pcs = [st.pc for st in sm.run(4)]
+    assert pcs == [1, 2, 3, 4]
+
+
+def test_delay_reserved_opcode_16_ticks():
+    """isa.md 5.8: 0xFF00 16 tick bekler (1 execute + 15 delay)."""
+    sm = nop_sm(clkdiv(1))
+    sm.imem_write(0, [0xFF00] * iss.IMEM_WORDS)
+    states = sm.run(48)
+    exec_cycles = [i + 1 for i, st in enumerate(states) if st.executed]
+    assert exec_cycles == [1, 17, 33]
+    assert [st.delay for st in states[:3]] == [15, 14, 13]
+
+
+def test_delay_counts_ticks_not_clocks():
+    """isa.md 3.3: delay sayaci tick'lerde azalir; clkdiv 3 ve delay 2 -> 9 clock'ta bir execute."""
+    sm = nop_sm(clkdiv(3))
+    sm.imem_write(0, [0xF200] * iss.IMEM_WORDS)
+    exec_cycles = [i + 1 for i, st in enumerate(sm.run(30)) if st.executed]
+    assert exec_cycles == [3, 12, 21, 30]
+
+
+def test_pc_wraps_modulo_64():
+    """isa.md 5: pc = pc + 1 (modulo 64)."""
+    sm = nop_sm(start=62)
+    assert [st.pc for st in sm.run(3)] == [63, 0, 1]
+
+
+def test_disabled_pc_follows_start_addr():
+    """isa.md 3.6: kapaliyken pc her clock start_addr; delay temizlenir."""
+    sm = nop_sm(clkdiv(1))
+    sm.imem_write(0, [0xF500] * iss.IMEM_WORDS)
+    sm.run(2)
+    assert sm.state.delay > 0
+    sm.enable(False)
+    sm.set_pinctrl(17 << 17)
+    st = sm.step()
+    assert (st.pc, st.delay, st.tick, st.executed) == (17, 0, False, False)
+
+
+def test_enable_starts_at_start_addr():
+    """isa.md 3.6: acilinca ilk tick'te start_addr'daki instruction calisir."""
+    sm = nop_sm(clkdiv(2), start=40)
+    st1, st2 = sm.run(2)
+    assert (st1.executed, st1.pc) == (False, 40)
+    assert (st2.executed, st2.pc) == (True, 41)
+
+
+def test_unloaded_instruction_raises():
+    """isa.md 2.3: imem reset'lenmez; yuklenmemis adresi calistirmak modelde hata."""
+    sm = Sm()
+    sm.imem_write(0, NOP)
+    sm.enable()
+    sm.step()
+    with pytest.raises(iss.IssError, match="address 1 was never loaded"):
+        sm.step()
+
+
+def test_reset_values():
+    """isa.md 2.1, 9.1: reset'te register'lar 0, SM kapali; imem korunur."""
+    sm = nop_sm()
+    sm.run(5)
+    sm.reset()
+    st = sm.step()
+    assert (st.pc, st.x, st.osr, st.isr, st.pins, st.pindirs, st.delay) == (0, 0, 0, 0, 0, 0, 0)
+    assert not st.en and sm.clkdiv_word == 0 and sm.pinctrl_word == 0
+    assert sm.imem[0] == NOP
+
+
+# ======================================================================
+# 4. FIFO'lar (host tarafi)
+# ======================================================================
+def push_words(sm, words):
+    for w in words:
+        sm.tx_push(w)
+        sm.step()
+
+
+def test_tx_fifo_depth_and_overflow():
+    """isa.md 7.1: 4 kelime; dolu FIFO'ya yazilan kelime atilir, overflow kalkar."""
+    sm = Sm()
+    push_words(sm, [1, 2, 3, 4])
+    assert (sm.state.tx_level, sm.state.tx_overflow) == (4, False)
+    push_words(sm, [5])
+    assert (sm.state.tx_level, sm.state.tx_overflow) == (4, True)
+    assert list(sm.tx.words) == [1, 2, 3, 4]
+
+
+def test_overflow_write_one_to_clear():
+    """isa.md 9.2: overflow bayragi 1 yazilinca temizlenir."""
+    sm = Sm()
+    push_words(sm, [0] * 5)
+    sm.clear_tx_overflow()
+    assert sm.step().tx_overflow is False
+
+
+def test_overflow_and_clear_same_clock_stays_set():
+    """isa.md 9.2: ayni clock'ta yeni overflow + temizleme: bayrak set kalir."""
+    sm = Sm()
+    push_words(sm, [0] * 5)
+    sm.clear_tx_overflow()
+    sm.tx_push(9)
+    assert sm.step().tx_overflow is True
+
+
+def test_rx_pop_empty_returns_none():
+    """isa.md 7.3: bos FIFO okunursa 0 doner ve pop yapilmaz (model: None)."""
+    sm = Sm()
+    assert sm.rx_pop() is None
+
+
+def test_one_host_write_per_clock():
+    sm = Sm()
+    sm.tx_push(1)
+    with pytest.raises(iss.IssError):
+        sm.tx_push(2)
+
+
+# ======================================================================
+# 5. Giris / cikis gecikmesi
+# ======================================================================
+@pytest.mark.parametrize("latency", [0, 1, 2, 3])
+def test_input_latency(latency):
+    """isa.md 3.7: SM, pad'deki degisikligi input_latency kenar sonra gorur.
+    (0: sm.v seviyesi; 2: cip; 3: ileride gerekirse)"""
+    sm = Sm(input_latency=latency)
+    seen = [sm.step(0x0001 if c >= 5 else 0).pins_in for c in range(12)]
+    assert seen.index(0x0001) == 5 + latency
+
+
+def test_invalid_latency_rejected():
+    with pytest.raises(ValueError):
+        Sm(input_latency=-1)
+    with pytest.raises(ValueError):
+        Sm(output_latency=2)
+
+
+# ======================================================================
+# 6. Instruction'lar
+# ======================================================================
+def pinctrl(out_base=0, out_count=0, set_base=0, set_count=0, out_shiftdir=0,
+            start_addr=0, in_base=0, jmp_pin=0, in_shiftdir=0):
+    """SMn_PINCTRL kelimesi, isa.md 9.4'teki alanlardan."""
+    return (out_base | (out_count << 4) | (set_base << 9) | (set_count << 13)
+            | (out_shiftdir << 16) | (start_addr << 17) | (in_base << 23)
+            | (jmp_pin << 27) | (in_shiftdir << 31))
+
+
+def make(source, clk=clkdiv(1), input_latency=0, output_latency=1, **pc_fields):
+    """Assembler ile programi yukler, SM'i bir clock kapali tutar ve acar.
+    input_latency=0: pins_in dogrudan SM'in gordugu deger (instruction testleri icin)."""
+    sm = Sm(input_latency=input_latency, output_latency=output_latency)
+    sm.imem_write(0, asm.assemble(source).words)
+    sm.set_clkdiv(clk)
+    sm.set_pinctrl(pinctrl(**pc_fields))
+    sm.step()
+    sm.enable()
+    return sm
+
+
+def execute(sm, n=1, pins=0):
+    """n instruction execute olana kadar step(); son state."""
+    done = 0
+    for _ in range(10_000):
+        st = sm.step(pins)
+        done += st.executed
+        if done == n:
+            return st
+    raise AssertionError("instruction'lar execute olmadi")
+
+
+HALT = "halt: jmp halt"
+
+
+# ---------------- JMP (isa.md 5.1) ----------------
+@pytest.mark.parametrize("x,taken", [(0, False), (1, True), (5, True)])
+def test_jmp_x_dec(x, taken):
+    """isa.md 5.1: x-- -> x != 0 ise atlar; karar azaltmadan onceki x ile; x her durumda azalir."""
+    sm = make(f"set x, {x}\n jmp x--, far\n nop: set pins, 0\n far: {HALT}")
+    st = execute(sm, 2)
+    assert st.pc == (3 if taken else 2)
+    assert st.x == (x - 1) & 0xFFFF_FFFF
+
+
+def test_jmp_x_dec_wraps_to_all_ones():
+    """isa.md 5.1: x = 0 iken jmp x-- atlamaz ve x 0xFFFFFFFF olur."""
+    sm = make(f"set x, 0\n jmp x--, 0\n {HALT}")
+    assert execute(sm, 2).x == 0xFFFF_FFFF
+
+
+@pytest.mark.parametrize("x,taken", [(0, True), (3, False)])
+def test_jmp_not_x(x, taken):
+    """isa.md 5.1: !x -> x == 0 ise atlar, x degismez."""
+    sm = make(f"set x, {x}\n jmp !x, far\n set pins, 0\n far: {HALT}")
+    st = execute(sm, 2)
+    assert (st.pc, st.x) == ((3 if taken else 2), x)
+
+
+@pytest.mark.parametrize("level", [0, 1])
+def test_jmp_pin_physical(level):
+    """isa.md 5.1, 8.2: jmp pin fiziksel jmp_pin'e bakar, in_base'e degil."""
+    sm = make(f"jmp pin, far\n set pins, 0\n far: {HALT}", jmp_pin=9, in_base=4)
+    st = execute(sm, 1, pins=level << 9)
+    assert st.pc == (2 if level else 1)
+
+
+def test_loop_runs_n_plus_one_times():
+    """isa.md 5.1: set x, N ... jmp x--, top govdeyi N + 1 kez calistirir."""
+    sm = make("set x, 3\n top: in null, 1\n jmp x--, top\n" + HALT, in_shiftdir=1)
+    states = sm.run(40)
+    body = sum(1 for st, prev in zip(states[1:], states) if prev.pc == 1 and st.executed)
+    assert body == 4
+
+
+# ---------------- WAIT (isa.md 5.2) ----------------
+def test_wait_gpio_absolute():
+    """isa.md 5.2: gpio -> fiziksel pin; seviye gelene kadar stall, pc degismez."""
+    sm = make(f"wait 1 gpio 6\n {HALT}", in_base=3)
+    for _ in range(5):
+        st = sm.step(1 << 9)                 # in_base + 6 = 9: yanlis pin
+        assert (st.stalled, st.pc) == (True, 0)
+    assert sm.step(1 << 6).executed
+
+
+def test_wait_pin_relative_wraps_mod_16():
+    """isa.md 5.2: pin -> (in_base + idx) mod 16."""
+    sm = make(f"wait 1 pin 3\n {HALT}", in_base=14)
+    assert sm.step(0).stalled
+    assert sm.step(1 << 1).executed          # (14 + 3) mod 16 = 1
+
+
+def test_wait_reserved_source_never_stalls():
+    """isa.md 5.2: src 1x rezerve: hic stall yok."""
+    sm = Sm(input_latency=0)
+    sm.imem_write(0, [0x1000 | (1 << 7) | (0b10 << 5) | 2, 0x0001])
+    sm.enable()
+    assert sm.step(0).executed
+
+
+def test_wait_is_level_not_edge():
+    """isa.md 5.2: WAIT seviyeye bakar; pin zaten seviyedeyse hemen gecer."""
+    sm = make(f"wait 0 pin 0\n {HALT}")
+    assert sm.step(0).executed
+
+
+# ---------------- IN (isa.md 5.3, 6.2) ----------------
+def test_in_pins_from_in_base():
+    """isa.md 5.3: bit 0 = pin in_base, bit 1 = in_base + 1 ..."""
+    sm = make(f"in pins, 4\n {HALT}", in_base=5, in_shiftdir=1)
+    assert execute(sm, 1, pins=0b1011 << 5).isr == 0b1011
+
+
+def test_in_pins_does_not_wrap():
+    """isa.md 5.3: in pins sarmaz, 15 ustundeki pinler 0 okunur."""
+    sm = make(f"in pins, 4\n {HALT}", in_base=14, in_shiftdir=1)
+    assert execute(sm, 1, pins=0xFFFF).isr == 0b0011
+
+
+@pytest.mark.parametrize("src,expected", [("x", 0b10110), ("null", 0)])
+def test_in_x_and_null(src, expected):
+    sm = make(f"set x, 22\n in {src}, 5\n {HALT}", in_shiftdir=1)
+    assert execute(sm, 2).isr == expected
+
+
+def test_in_reserved_source_reads_zero():
+    """isa.md 5.3: rezerve kaynak 0 verir."""
+    sm = Sm(input_latency=0)
+    sm.set_pinctrl(pinctrl(in_shiftdir=1))
+    sm.imem_write(0, [0x2000 | (0b111 << 5) | 3, 0x0001])   # in <rezerve>, 3
+    sm.isr = 0b1
+    sm.enable()
+    assert execute(sm, 1, pins=0xFFFF).isr == 0b1000
+
+
+def test_in_shift_right_byte_lands_in_top():
+    """isa.md 6.2: saga kaydirma, 8 x in pins, 1 -> byte isr[31:24], ilk bit bit 24'te."""
+    bits = [1, 1, 0, 1, 0, 0, 1, 0]          # 0x4B, LSB once
+    sm = make("set x, 7\n l: in pins, 1\n jmp x--, l\n" + HALT)
+    sm.step()                                # set x
+    for b in bits:
+        execute(sm, 2, pins=b)
+    assert sm.isr >> 24 == 0x4B and sm.isr & 0xFF_FFFF == 0
+
+
+def test_in_shift_left_byte_lands_in_bottom():
+    """isa.md 6.2: sola kaydirma -> byte isr[7:0], ilk bit bit 7'de (MSB once)."""
+    bits = [0, 1, 0, 0, 1, 0, 1, 1]          # 0x4B, MSB once
+    sm = make("set x, 7\n l: in pins, 1\n jmp x--, l\n" + HALT, in_shiftdir=1)
+    sm.step()
+    for b in bits:
+        execute(sm, 2, pins=b)
+    assert sm.isr == 0x4B
+
+
+@pytest.mark.parametrize("shiftdir", [0, 1])
+def test_in_32_replaces_isr(shiftdir):
+    """isa.md 6.3: IN 32 bit (n = 0) ISR'i tamamen kaynakla degistirir."""
+    sm = make(f"set x, 19\n in x, 32\n {HALT}", in_shiftdir=shiftdir)
+    sm.isr = 0xDEAD_BEEF
+    assert execute(sm, 2).isr == 19
+
+
+# ---------------- OUT (isa.md 5.4, 6.1) ----------------
+def out_sequence(shiftdir, word, n_out=8):
+    sm = make("pull\n set x, 7\n l: out pins, 1\n jmp x--, l\n" + HALT,
+              out_base=2, out_count=1, out_shiftdir=shiftdir)
+    sm.tx_push(word)
+    execute(sm, 2)
+    seq = []
+    for _ in range(n_out):
+        seq.append((execute(sm, 1).pins >> 2) & 1)
+        execute(sm, 1)
+    return seq
+
+
+def test_out_lsb_first_example():
+    """isa.md 6.1: out_shiftdir 0, byte 0x4B -> 1, 1, 0, 1, 0, 0, 1, 0."""
+    assert out_sequence(0, 0x4B) == [1, 1, 0, 1, 0, 0, 1, 0]
+
+
+def test_out_msb_first():
+    """isa.md 6.1: out_shiftdir 1, byte [31:24]'te -> MSB once."""
+    assert out_sequence(1, 0x4B << 24) == [0, 1, 0, 0, 1, 0, 1, 1]
+
+
+def test_out_pins_group_only():
+    """isa.md 5.4: data bit 0 -> out_base; out_count disindaki bitler atilir; grup disi pinler degismez."""
+    sm = make(f"set pins, 1\n pull\n out pins, 8\n {HALT}",
+              set_base=0, set_count=1, out_base=4, out_count=3)
+    sm.tx_push(0xFF)
+    st = execute(sm, 3)
+    assert st.pins == (0b111 << 4) | 0b1
+    assert st.osr == 0
+
+
+def test_out_x_and_osr_shift():
+    sm = make(f"pull\n out x, 12\n {HALT}")
+    sm.tx_push(0x1234_5678)
+    st = execute(sm, 2)
+    assert (st.x, st.osr) == (0x678, 0x0001_2345)
+
+
+@pytest.mark.parametrize("shiftdir", [0, 1])
+def test_out_32_empties_osr(shiftdir):
+    """isa.md 6.3: OUT 32 butun OSR'i tasir, OSR 0 olur."""
+    sm = make(f"pull\n out x, 32\n {HALT}", out_shiftdir=shiftdir)
+    sm.tx_push(0xCAFE_F00D)
+    st = execute(sm, 2)
+    assert (st.x, st.osr) == (0xCAFE_F00D, 0)
+
+
+def test_out_reserved_dest_still_shifts():
+    """isa.md 5.4: rezerve hedef: etki yok ama OSR yine kayar."""
+    sm = Sm(input_latency=0)
+    sm.imem_write(0, [0x4040, 0x3000 | (0b010 << 5) | 4, 0x0002])     # pull ; out rsv, 4
+    sm.tx_push(0xAB)
+    sm.enable()
+    st = execute(sm, 2)
+    assert (st.osr, st.x, st.pins, st.pindirs) == (0xA, 0, 0, 0)
+
+
+def test_out_pindirs():
+    sm = make(f"pull\n out pindirs, 4\n {HALT}", out_base=8, out_count=4)
+    sm.tx_push(0b1010)
+    assert execute(sm, 2).pindirs == 0b1010 << 8
+
+
+# ---------------- PULL / PUSH (isa.md 5.5, 5.6, 7) ----------------
+def test_pull_blocking_stalls_until_word():
+    """isa.md 5.5: blocking PULL TX bosken stall; host kelime koyunca bir sonraki kenarda alir (FWFT)."""
+    sm = make(f"pull\n {HALT}")
+    for _ in range(3):
+        assert sm.step().stalled
+    sm.tx_push(0x55)
+    assert sm.step().stalled                 # kelime bu kenarda yaziliyor; SM henuz bos goruyor
+    st = sm.step()
+    assert (st.executed, st.osr, st.tx_level) == (True, 0x55, 0)
+
+
+def test_pull_noblock_empty_copies_x():
+    """isa.md 5.5: noblock PULL, TX bos -> osr = x, pop yok."""
+    sm = make(f"set x, 9\n pull noblock\n {HALT}")
+    assert execute(sm, 2).osr == 9
+
+
+def test_push_value_and_clear():
+    """isa.md 5.6: itilen deger temizlenmeden onceki ISR; sonra isr = 0."""
+    sm = make(f"set x, 21\n in x, 32\n push\n {HALT}")
+    st = execute(sm, 3)
+    assert (st.isr, st.rx_level, sm.rx_pop()) == (0, 1, 21)
+
+
+def test_push_blocking_stalls_when_full():
+    """isa.md 5.6: blocking PUSH RX doluyken stall."""
+    sm = make("l: push\n jmp l")
+    states = sm.run(20)
+    assert states[-1].rx_level == 4 and states[-1].stalled and not states[-1].rx_overflow
+    sm.rx_pop()
+    sm.step()                                # pop bu kenarda
+    assert sm.step().executed
+
+
+def test_push_noblock_full_drops_and_sets_overflow():
+    """isa.md 5.6: noblock PUSH dolu FIFO: kelime atilir, overflow, isr = 0."""
+    sm = make("l: set x, 3\n in x, 32\n push noblock\n jmp l")
+    pushes = [st for st in sm.run(40) if st.executed and st.pc == 3]   # push'tan hemen sonra
+    assert len(pushes) > 5
+    assert all(st.isr == 0 for st in pushes)
+    assert [st.rx_level for st in pushes[:5]] == [1, 2, 3, 4, 4]
+    assert [st.rx_overflow for st in pushes[:5]] == [False] * 4 + [True]
+
+
+def test_tx_full_write_and_pull_same_clock():
+    """isa.md 7.1: dolu FIFO'ya yazma, ayni clock'ta okuma olsa bile reddedilir."""
+    sm = make(f"pull\n {HALT}")
+    sm.enable(False)
+    push_words(sm, [1, 2, 3, 4])
+    sm.enable()
+    sm.tx_push(5)                            # SM bu kenarda pull yapiyor
+    st = sm.step()
+    assert (st.executed, st.osr, st.tx_level, st.tx_overflow) == (True, 1, 3, True)
+    assert list(sm.tx.words) == [2, 3, 4]
+
+
+# ---------------- SET (isa.md 5.7) ----------------
+def test_set_pins_group():
+    sm = make(f"set pins, 0b10110\n {HALT}", set_base=3, set_count=5)
+    assert execute(sm, 1).pins == 0b10110 << 3
+
+
+def test_set_large_group_upper_pins_zero():
+    """isa.md 5.7: v 5 bit: 7 pinlik grupta 5. ve 6. pinler her zaman 0 yazilir."""
+    sm = make(f"set pins, 31\n {HALT}", set_base=0, set_count=7)
+    sm.pins = 0x7F
+    assert execute(sm, 1).pins == 0x1F
+
+
+def test_set_reserved_dest_no_effect():
+    sm = Sm(input_latency=0)
+    sm.set_pinctrl(pinctrl(set_count=5))
+    sm.imem_write(0, [0x7000 | (0b011 << 5) | 31, 0x0001])
+    sm.enable()
+    st = execute(sm, 1)
+    assert (st.pins, st.pindirs, st.x) == (0, 0, 0)
+
+
+# ---------------- Rezerve opcode, cikis enable ----------------
+@pytest.mark.parametrize("opcode", [0x5, 0x6, 0x8, 0xC, 0xF])
+def test_reserved_opcode_is_nop(opcode):
+    """isa.md 5.8: rezerve opcode: pc ve delay disinda hicbir sey degismez."""
+    sm = Sm(input_latency=0)
+    sm.imem_write(0, [(opcode << 12) | 0x2FF, 0x0001])
+    sm.enable()
+    st = sm.step(0xFFFF)
+    assert (st.pc, st.delay, st.x, st.osr, st.isr, st.pins, st.pindirs) == (1, 2, 0, 0, 0, 0, 0)
+
+
+def test_output_enable_needs_group():
+    """isa.md 8.3: pins_oe = pindirs & (out_mask | set_mask)."""
+    sm = make(f"pull\n out pindirs, 16\n {HALT}", out_base=0, out_count=4,
+              set_base=10, set_count=2)
+    sm.tx_push(0xFFFF)
+    st = execute(sm, 2)
+    assert st.pindirs == 0x000F              # out pindirs sadece kendi grubuna yazar
+    sm.pindirs = 0xFFFF
+    assert sm.step().oe == 0x0C0F
+
+
+# ======================================================================
+# 7. Zamanlama
+# ======================================================================
+def test_output_latency():
+    """isa.md 3.7: pad, SM register'indan 1 clock sonra degisir; output_latency=0'da ayni anda."""
+    for lat in (1, 0):
+        sm = make(f"set pindirs, 1\n set pins, 1\n {HALT}", set_count=1, output_latency=lat)
+        states = sm.run(4)
+        sm_edge = next(i for i, st in enumerate(states) if st.pins)
+        pad_edge = next(i for i, st in enumerate(states) if st.pad_out)
+        assert pad_edge - sm_edge == lat
+
+
+def test_duration_stall_plus_delay():
+    """isa.md 3.5 ornegi: wait 1 pin 1 [4], pin 50 tick dusuk -> 50 + 1 + 4 = 55 tick."""
+    sm = make(f"wait 1 pin 1 [4]\n {HALT}")
+    for _ in range(50):
+        assert sm.step(0).stalled
+    st = sm.step(0b10)
+    assert st.executed
+    assert st.delay == 4
+    delays = [sm.step(0) for _ in range(4)]
+    assert [(d.executed, d.delay) for d in delays] == [(False, 3), (False, 2), (False, 1), (False, 0)]
+    assert sm.step(0).executed               # 56. tick: sonraki instruction
+
+
+REACT = f"""
+    set pindirs, 1
+top:
+    wait 1 pin 0
+    set pins, 1
+    wait 0 pin 0
+    set pins, 0
+    jmp top
+"""
+
+
+@pytest.mark.parametrize("P", [1, 4, 7])
+def test_reaction_time_matches_spec(P):
+    """isa.md 3.7: pad'den pad'e tepki, D = 0 ile P + 3 .. 2P + 3 clock.
+    Model kenar sayar: girisi ilk ornekleyen kenardan cikisin degistigi kenara kadar
+    P + 4 .. 2P + 3 kenar (simulasyonda olculen degerlerle ayni)."""
+    edges = set()
+    for phase in range(P):
+        sm = make(REACT, clk=clkdiv(P), input_latency=2, set_count=1)
+        sm.run(20 + phase)
+        for level in (1, 0, 1, 0):
+            k = 0
+            while True:
+                k += 1
+                if sm.step(level).pad_out & 1 == level:
+                    break
+            edges.add(k)
+            sm.run(3 * P + 5, pins=level)
+    assert edges == set(range(P + 4, 2 * P + 4))
+
+
+@pytest.mark.parametrize("P", [2, 4, 7])
+def test_min_pulse_width(P):
+    """isa.md 3.7: P clock suren darbe her fazda gorulur; P - 1 clock'luk darbe kacabilir."""
+    def seen(width, phase):
+        sm = make(REACT, clk=clkdiv(P), input_latency=2, set_count=1)
+        sm.run(20 + phase)
+        sm.run(width, pins=1)
+        return any(st.pad_out & 1 for st in sm.run(4 * P + 10, pins=0))
+    assert all(seen(P, ph) for ph in range(P))
+    assert not all(seen(P - 1, ph) for ph in range(P))
