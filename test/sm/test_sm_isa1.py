@@ -331,3 +331,73 @@ async def test_prefetch_imem_change_while_disabled(dut):
     dut.en.value = 1
     await ClockCycles(dut.clk, 1, rising=False)
     assert pin_out(dut, 0) == 0, "eski instruction calisti (instr_q tazelenmedi)"
+
+# ------------------------------------------------------------------
+# Wrap (EXECCTRL)
+# ------------------------------------------------------------------
+async def pc_trace(dut, n):
+    """Su anki dusen kenardan baslayarak n dusen kenarda pc_o.
+    pc rising edge'de degisir; dusen kenarda okunan deger siradaki instruction'in adresi.
+    Liste = execute sirasi (clkdiv 1: her clock bir tick)."""
+    t = []
+    for i in range(n):
+        if i:
+            await FallingEdge(dut.clk)
+        t.append(int(dut.pc_o.value))
+    return t
+
+
+@cocotb.test()
+async def test_wrap_no_tick(dut):
+    """wrap_top'tan wrap_bottom'a donus ekstra tick harcamaz: 2 instruction'lik dongu = 2 tick."""
+    prog = [SET_PINS(1),             # 0: wrap_bottom
+            SET_PINS(0)]             # 1: wrap_top (jmp yok)
+    await setup(dut, prog, wrap_en=1, wrap_top=1, wrap_bottom=0)
+    assert await pc_trace(dut, 8) == [0, 1] * 4
+    # pin her clock'ta degisir: periyot 2 clock (jmp'li v1 dongusu 3 olurdu)
+    levels = []
+    for _ in range(6):
+        await FallingEdge(dut.clk)
+        levels.append(pin_out(dut, 0))
+    assert levels in ([1, 0] * 3, [0, 1] * 3), levels
+
+
+@cocotb.test()
+async def test_wrap_jmp_at_top(dut):
+    """wrap_top'taki JMP: alinmazsa wrap eder, alinirsa hedefe gider (jump kazanir)."""
+    prog = [SET_PINS(0),             # 0: wrap_bottom
+            JMP(4, COND_PIN),        # 1: wrap_top
+            SET_PINS(1),             # 2: wrap varsa hic calismaz
+            JMP(2),                  # 3
+            SET_PINS(1),             # 4: jump hedefi
+            JMP(4)]                  # 5
+    # pin low: JMP alinmaz -> pc+1 (2) degil wrap_bottom (0)
+    await setup(dut, prog, jmp_pin=3, wrap_en=1, wrap_top=1, wrap_bottom=0)
+    assert await pc_trace(dut, 6) == [0, 1, 0, 1, 0, 1]
+    assert pin_out(dut, 0) == 0
+
+    # pin high: JMP alinir -> wrap degil hedef (4)
+    await setup(dut, prog, pins_init=1 << 3, jmp_pin=3, wrap_en=1, wrap_top=1, wrap_bottom=0)
+    assert await pc_trace(dut, 6) == [0, 1, 4, 5, 4, 5]
+
+
+@cocotb.test()
+async def test_wrap_disabled(dut):
+    """wrap_en=0: wrap_top/wrap_bottom dolu olsa da v1 davranisi (pc+1)."""
+    prog = [SET_PINS(1), SET_PINS(0)]            # sonrasi NOP
+    await setup(dut, prog, wrap_en=0, wrap_top=1, wrap_bottom=0)
+    assert await pc_trace(dut, 6) == [0, 1, 2, 3, 4, 5]
+
+
+@cocotb.test()
+async def test_wrap_after_delay_and_stall(dut):
+    """wrap_top'taki instruction delay ve stall bitene kadar PC orada kalir, sonra wrap eder."""
+    prog = [SET_PINS(1, d=2),        # 0: wrap_bottom, 1 + 2 tick
+            WAIT(1, 3)]              # 1: wrap_top, pin 3 high olana kadar stall
+    b = await setup(dut, prog, wrap_en=1, wrap_top=1, wrap_bottom=0)
+    # R1: SET, R2-R3: delay, R4..: WAIT stall (pin low) -> pc 1'de kalir
+    assert await pc_trace(dut, 8) == [0, 1, 1, 1, 1, 1, 1, 1]
+    b.set_pin(3, 1)
+    # bir sonraki rising edge'de WAIT gecer ve wrap eder
+    await FallingEdge(dut.clk)
+    assert await pc_trace(dut, 6) == [0, 1, 1, 1, 0, 1]
