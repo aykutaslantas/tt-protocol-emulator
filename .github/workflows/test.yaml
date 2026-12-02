@@ -108,11 +108,11 @@ jobs:
           name: unit-results-${{ matrix.module }}
           path: test/${{ matrix.module }}/results.xml
 
-  # Assembler (tools/): pure Python, no simulator needed.
+  # Assembler and ISS (tools/): pure Python, no simulator needed.
   tools:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    name: tools (assembler)
+    name: tools (assembler, ISS)
     steps:
       - name: Checkout repo
         uses: actions/checkout@v6
@@ -127,7 +127,7 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
-      - name: Run assembler tests
+      - name: Run assembler and ISS tests
         run: python -m pytest tools/tests -v --junitxml=tools/results.xml
 
       - name: Test Summary
