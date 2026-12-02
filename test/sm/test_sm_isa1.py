@@ -401,3 +401,39 @@ async def test_wrap_after_delay_and_stall(dut):
     # bir sonraki rising edge'de WAIT gecer ve wrap eder
     await FallingEdge(dut.clk)
     assert await pc_trace(dut, 6) == [0, 1, 1, 1, 0, 1]
+
+from protoemu import UART_RX_V2, UART_RX_V2_WRAP  # noqa: E402
+
+
+@cocotb.test()
+async def test_uart_rx_v2(dut):
+    """UART RX v2 (wrap 9 -> 0, 10-12 kopyasi yok): zamanlama v1 ile ayni olmali.
+    Bitisik akis, toleransin kenarlari dahil (v1 olcumu: -5% .. +4%), sonra framing hatasi.
+    Wrap donuse bir tick ekleseydi hizli vericide (-4.5%) sonraki start gec gorulurdu."""
+    RX_PIN, CLKDIV = 6, 8                      # 128 clock / bit
+    NOMINAL = UART_RX_TICKS_PER_BIT * CLKDIV
+    bot, top = UART_RX_V2_WRAP
+    kw = dict(pins_init=1 << RX_PIN, clkdiv_int=CLKDIV, in_base=RX_PIN, jmp_pin=RX_PIN,
+              in_shiftdir=0, wrap_en=1, wrap_top=top, wrap_bottom=bot)
+
+    for err in (-0.045, -0.03, 0.0, +0.03, +0.035):
+        b = await setup(dut, UART_RX_V2, **kw)
+        await ClockCycles(dut.clk, 3 * NOMINAL + random.randrange(NOMINAL), rising=False)
+
+        data = [random.randrange(256) for _ in range(32)]
+        await uart_send_stream(dut, b, RX_PIN, data, NOMINAL * (1 + err))
+        await ClockCycles(dut.clk, 2 * NOMINAL, rising=False)
+
+        got = [(p >> 24) & 0xFF for p in b.pushes]
+        dut._log.info(f"v2 bitisik, hata {err:+.1%}: {bytes(got).hex()}")
+        assert got == data, f"v2 bitisik, hata {err:+.1%}: {bytes(got).hex()} != {bytes(data).hex()}"
+
+    # Framing hatasi: stop biti 0 olan byte atilir (yol: 7-8, wrap'e girmez), sonraki dogru alinir
+    b = await setup(dut, UART_RX_V2, **kw)
+    await ClockCycles(dut.clk, 3 * NOMINAL, rising=False)
+    await uart_send(dut, b, RX_PIN, 0x55, NOMINAL, stop=0)
+    await ClockCycles(dut.clk, 2 * NOMINAL, rising=False)
+    await uart_send(dut, b, RX_PIN, 0xA7, NOMINAL)
+    await ClockCycles(dut.clk, 2 * NOMINAL, rising=False)
+    got = [(p >> 24) & 0xFF for p in b.pushes]
+    assert got == [0xA7], f"v2 framing: {bytes(got).hex()}"
