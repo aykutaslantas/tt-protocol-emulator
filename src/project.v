@@ -86,6 +86,7 @@ module tt_um_aykutaslantas_protoemu (
   wire [NSM-1:0]   sm_en;
   wire [NSM*32-1:0] cfg_clkdiv;
   wire [NSM*32-1:0] cfg_pinctrl;
+  wire [NSM*32-1:0] cfg_execctrl;
 
   // core -> pinler
   wire [15:0]      pins_out;
@@ -134,7 +135,8 @@ module tt_um_aykutaslantas_protoemu (
       .rx_overflow (rx_overflow),
       .sm_en       (sm_en),
       .cfg_clkdiv  (cfg_clkdiv),
-      .cfg_pinctrl (cfg_pinctrl)
+      .cfg_pinctrl (cfg_pinctrl),
+      .cfg_execctrl(cfg_execctrl)
   );
 
   core #(
@@ -160,6 +162,7 @@ module tt_um_aykutaslantas_protoemu (
       .sm_en       (sm_en),
       .cfg_clkdiv  (cfg_clkdiv),
       .cfg_pinctrl (cfg_pinctrl),
+      .cfg_execctrl(cfg_execctrl),
       .pins_in     (pins_in),
       .pins_out    (pins_out),
       .pins_driven (pins_driven)

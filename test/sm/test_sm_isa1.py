@@ -75,7 +75,7 @@ async def setup(dut, prog, pins_init=0, **cfg):
     b.pins = pins_init
     defaults = dict(clkdiv_int=1, clkdiv_frac=0, out_base=0, out_count=0, set_base=0,
                     set_count=1, out_shiftdir=0, start_addr=0, in_base=0, in_shiftdir=0,
-                    jmp_pin=0)
+                    jmp_pin=0, wrap_en=0, wrap_top=0, wrap_bottom=0)
     defaults.update(cfg)
     dut.rst_n.value = 0
     dut.en.value = 0

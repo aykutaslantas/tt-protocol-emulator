@@ -20,6 +20,8 @@
  *                        (yazma, W1C: [11:8] ve [23:20]'de 1 olan bitlerin overflow'u temizlenir)
  *   0x10+2n  SMn_CLKDIV
  *   0x11+2n  SMn_PINCTRL
+ *   0x18+n   SMn_EXECCTRL [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en
+ *                        (diger bitler rezerve: yazma etkisiz, okuma 0. Reset 0 = v1 davranisi)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -62,8 +64,13 @@ module host_ctrl #(
     // core: kontrol ve config
     output reg  [NSM-1:0]    sm_en,
     output reg  [NSM*32-1:0] cfg_clkdiv,
-    output reg  [NSM*32-1:0] cfg_pinctrl
+    output reg  [NSM*32-1:0] cfg_pinctrl,
+    output reg  [NSM*32-1:0] cfg_execctrl
 );
+
+  // EXECCTRL'de implemente edilen bitler. Side-set gelince genisler.
+  // Maskeli bitler hic yazilmadigi icin synthesis onlari sabit 0 olarak siler.
+  localparam [31:0] EXEC_MASK = 32'h0000_1FFF;
 
   // ---------------------------------------------------------------
   // 1. State'ler: "frame'in neresindeyim?"
@@ -111,8 +118,12 @@ module host_ctrl #(
     status[20 +: NSM]  = rx_overflow;
   end
 
-  wire rd_is_cfg = (rx_byte[7:4]  == 4'h1) && (rx_byte[3:1]  < NSM);
-  wire wr_is_cfg = (reg_addr[7:4] == 4'h1) && (reg_addr[3:1] < NSM);
+  // 0x10..0x17: CLKDIV/PINCTRL. NSM=4 iken [3:1] < 4 kosulu 0x18.. adreslerini disarida birakir.
+  wire rd_is_cfg  = (rx_byte[7:4]  == 4'h1)     && (rx_byte[3:1]  < NSM);
+  wire wr_is_cfg  = (reg_addr[7:4] == 4'h1)     && (reg_addr[3:1] < NSM);
+  // 0x18..0x1B: EXECCTRL
+  wire rd_is_exec = (rx_byte[7:3]  == 5'b00011) && (rx_byte[2:0]  < NSM);
+  wire wr_is_exec = (reg_addr[7:3] == 5'b00011) && (reg_addr[2:0] < NSM);
 
   reg [31:0] rd_val;
   always @(*) begin
@@ -124,6 +135,8 @@ module host_ctrl #(
     else if (rd_is_cfg)
       rd_val = rx_byte[0] ? cfg_pinctrl[rx_byte[3:1]*32 +: 32]
                           : cfg_clkdiv [rx_byte[3:1]*32 +: 32];
+    else if (rd_is_exec)
+      rd_val = cfg_execctrl[rx_byte[1:0]*32 +: 32];
   end
 
   // RX_READ: hangi SM? Komut byte'inda sm_sel henuz yazilmadi -> rx_byte'tan al
@@ -170,6 +183,7 @@ module host_ctrl #(
       sm_en        <= {NSM{1'b0}};
       cfg_clkdiv   <= {NSM*32{1'b0}};
       cfg_pinctrl  <= {NSM*32{1'b0}};
+      cfg_execctrl <= {NSM*32{1'b0}};
     end else begin
       // Pulse'lar: varsayilan 0, sadece ilgili cycle'da 1
       imem_we      <= 1'b0;
@@ -235,6 +249,8 @@ module host_ctrl #(
                 if (reg_addr[0]) cfg_pinctrl[reg_addr[3:1]*32 +: 32] <= word;
                 else             cfg_clkdiv [reg_addr[3:1]*32 +: 32] <= word;
               end
+              else if (wr_is_exec)
+                cfg_execctrl[reg_addr[1:0]*32 +: 32] <= word & EXEC_MASK;
             end
           end
 
