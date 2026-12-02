@@ -57,7 +57,7 @@ module core #(
   // JMP adres alani 6 bit -> memory 64 word ile sabit
   localparam integer AW = 6;
 
-  wire [NSM*AW-1:0] pcs;
+  wire [NSM*AW-1:0] pcs; // SM'lerin imem okuma adresleri (imem_addr, PC degil)
   wire [NSM*16-1:0] instrs;
   wire [NSM*16-1:0] sm_pins;
   wire [NSM*16-1:0] sm_oes;
@@ -146,7 +146,8 @@ module core #(
           .in_base     (pinctrl[26:23]),
           .in_shiftdir (pinctrl[31]),
           .jmp_pin     (pinctrl[30:27]),
-          .pc_o        (pcs[i*AW +: AW]),
+          .pc_o        (),                    // sadece gozlem icin, core'da kullanilmiyor
+          .imem_addr   (pcs[i*AW +: AW]),     // prefetch: bir sonraki instruction'in adresi
           .instr       (instrs[i*16 +: 16]),
           .tx_data     (txf_data),
           .tx_empty    (txf_empty),
