@@ -5,7 +5,7 @@ programmer-visible state, timing, instruction encoding and behaviour. It is the 
 against which the RTL, the assembler and the instruction set simulator are checked.
 
 The description matches the RTL at commit `aa67af0`. Each rule cites its source as
-`file:line` (for example `src/sm.v:216`). If the RTL and this document disagree, the
+`file:line` (for example `src/sm.v:250`). If the RTL and this document disagree, the
 disagreement is a bug in one of them and must be resolved explicitly, by changing either
 the RTL or this document.
 
@@ -72,20 +72,23 @@ Key properties:
 
 | Register  | Width | Reset | Description | Source |
 |-----------|-------|-------|-------------|--------|
-| `pc`      | 6     | 0     | Program counter: address of the current instruction in imem. | `src/sm.v:114` |
-| `x`       | 32    | 0     | General-purpose register: loop counter, scratch value, conditional-jump operand. | `src/sm.v:115` |
-| `osr`     | 32    | 0     | Output shift register. Loaded from the TX FIFO by `PULL`, consumed by `OUT`. | `src/sm.v:116` |
-| `isr`     | 32    | 0     | Input shift register. Filled by `IN`, sent to the RX FIFO and cleared by `PUSH`. | `src/sm.v:118` |
-| `pins`    | 16    | 0     | Output value of each physical pin. | `src/sm.v:120` |
-| `pindirs` | 16    | 0     | Output enable of each physical pin: 1 = drive, 0 = release. Pad behaviour: Section 8.1. | `src/sm.v:121` |
-| delay counter | 4 | 0   | Remaining delay ticks of the current instruction (Section 3.3). Not directly accessible. | `src/sm.v:119` |
+| `pc`      | 6     | 0     | Program counter: address of the current instruction in imem. | `src/sm.v:124` |
+| `x`       | 32    | 0     | General-purpose register: loop counter, scratch value, conditional-jump operand. | `src/sm.v:125` |
+| `osr`     | 32    | 0     | Output shift register. Loaded from the TX FIFO by `PULL`, consumed by `OUT`. | `src/sm.v:126` |
+| `isr`     | 32    | 0     | Input shift register. Filled by `IN`, sent to the RX FIFO and cleared by `PUSH`. | `src/sm.v:128` |
+| `pins`    | 16    | 0     | Output value of each physical pin. | `src/sm.v:130` |
+| `pindirs` | 16    | 0     | Output enable of each physical pin: 1 = drive, 0 = release. Pad behaviour: Section 8.1. | `src/sm.v:131` |
+| delay counter | 4 | 0   | Remaining delay ticks of the current instruction (Section 3.3). Not directly accessible. | `src/sm.v:129` |
 
-All of these registers are set to the reset value while `rst_n` is low (`src/sm.v:200-208`).
+All of these registers are set to the reset value while `rst_n` is low (`src/sm.v:224-225`,
+`src/sm.v:236-243`).
 Because `pindirs` resets to 0, an SM drives no pin after reset.
 
-An SM also contains a clock divider (Section 3.1) and a 6-bit OSR bit counter
-(`src/sm.v:117`). The bit counter is updated by `PULL` and `OUT` but has no effect on
-behaviour in ISA v1.
+An SM also contains a clock divider (Section 3.1), a 6-bit OSR bit counter
+(`src/sm.v:127`) and an instruction register that holds a copy of the instruction at `pc`
+(Section 3.2). The bit counter is updated by `PULL` and `OUT` but has no effect on
+behaviour in ISA v1. The instruction register is not reset; it is loaded while the SM is
+disabled.
 
 ### 2.2 Per-SM configuration
 
@@ -131,7 +134,7 @@ The tick period is
 period = clkdiv_int + clkdiv_frac / 256   clocks   (clkdiv_int >= 1)
 ```
 
-Implementation (`src/sm.v:74-94`):
+Implementation (`src/sm.v:81-101`):
 
 - A counter starts at 1 and increments every clock. A tick occurs when the counter reaches
   the current limit, and the counter returns to 1.
@@ -154,30 +157,57 @@ Special values:
 | 1 | f > 0 | Average period 1 + f/256 clocks. |
 
 While the SM is disabled, or during reset, the divider is held in its initial state
-(`src/sm.v:83-86`). After the SM is enabled, the first tick occurs in the
+(`src/sm.v:90-93`). After the SM is enabled, the first tick occurs in the
 `clkdiv_int`-th clock (the first clock for `clkdiv_int` = 0 or 1).
 
 Example: at 60 MHz, `clkdiv_int = 60`, `clkdiv_frac = 0` gives 1 tick per microsecond.
 
 ### 3.2 Instruction execution
 
-The instruction memory is read combinationally (`src/imem.v:39`): the instruction at `pc`
-is always available. An instruction **executes** on a tick when all of the following hold
-(`src/sm.v:140`):
+Each SM keeps a copy of the instruction at `pc` in an internal instruction register
+(`src/sm.v:107`). The copy is read from the instruction memory one clock ahead: on the
+clock on which an instruction executes, the SM computes the next `pc` (`pc + 1` or the jump
+target) and reads the word at that address together with updating `pc`
+(`src/sm.v:215-229`). While the SM is disabled, it reads the word at `start_addr` on every
+clock. The instruction register is not visible to programs, and this read-ahead does not
+change any timing: the instruction at the updated `pc` is ready on the next tick.
+
+An instruction **executes** on a tick when all of the following hold (`src/sm.v:150`):
 
 1. the SM is enabled,
 2. the delay counter is 0, and
 3. the instruction is not stalled (Section 3.4).
 
 When an instruction executes, all its effects (register writes, FIFO pop or push, `pc`
-update) take place together at the end of that tick's clock (`src/sm.v:215-259`). The
-next instruction is the one at the updated `pc`; a taken jump has no extra cost.
+update) take place together at the end of that tick's clock (`src/sm.v:218-229`,
+`src/sm.v:249-292`). The next instruction is the one at the updated `pc`; a taken jump has
+no extra cost.
+
+#### Writing the instruction memory while SMs run
+
+The host writes the instruction memory with IMEM_WRITE (Section 9.5); a write takes effect
+at the end of its clock (`src/imem.v:30-33`). Because an SM reads a word only when it moves
+to its address, a write affects a running SM as follows:
+
+- A write to an address the SM does not reach has no effect on it. Loading a program for
+  one SM while other SMs run is therefore safe, as long as the programs do not share
+  addresses.
+- A write to the address the SM is at does not change the instruction it is executing,
+  including a stalled one. The new word is used the next time the SM moves to that address.
+- A write on the same clock on which the SM moves to that address also leaves the SM with
+  the old word, because the SM reads the word before the write takes effect.
+
+While an SM is disabled, a write to `start_addr` is read on the next clock, so an SM that
+is enabled by a later SPI frame always starts with the new word.
+
+Recommended practice: change only addresses that no running SM can reach, and disable an SM
+before rewriting its own program.
 
 ### 3.3 Delay
 
 Every instruction has a 4-bit delay field `D` (0..15). When the instruction executes, the
-delay counter is loaded with `D` (`src/sm.v:216`). On each following tick the counter
-decrements by 1 and nothing else happens (`src/sm.v:213-214`). The next instruction can
+delay counter is loaded with `D` (`src/sm.v:250`). On each following tick the counter
+decrements by 1 and nothing else happens (`src/sm.v:247-248`). The next instruction can
 execute only when the counter has returned to 0.
 
 The delay therefore starts **after** the instruction executes, never during a stall. Pin
@@ -187,11 +217,11 @@ values written by the instruction remain stable for at least `1 + D` ticks.
 
 Three instructions can stall: `WAIT` (until a pin has the requested level), blocking `PULL`
 (until the TX FIFO is not empty) and blocking `PUSH` (until the RX FIFO is not full)
-(`src/sm.v:137-139`). The exact conditions are given with each instruction in Section 5.
+(`src/sm.v:147-149`). The exact conditions are given with each instruction in Section 5.
 
 The stall condition is evaluated on every tick on which the delay counter is 0. While the
 instruction is stalled, no state changes: `pc` stays, the delay counter is not loaded and no
-FIFO is accessed (`src/sm.v:261`). On the first tick on which the condition is no longer
+FIFO is accessed (`src/sm.v:294`). On the first tick on which the condition is no longer
 true, the instruction executes normally.
 
 Because the condition is checked only on ticks, an SM reacts to a pin change or a FIFO
@@ -214,15 +244,16 @@ ticks, and the 4 delay ticks always follow the tick on which the pin was seen hi
 
 ### 3.6 Enable and disable
 
-While `en` is 0 (`src/sm.v:209-211`):
+While `en` is 0 (`src/sm.v:219-220`, `src/sm.v:226-227`, `src/sm.v:244-245`):
 
-- `pc` is loaded with `start_addr` on every clock, and the delay counter is cleared;
+- `pc` is loaded with `start_addr` on every clock and the word at `start_addr` is read
+  (Section 3.2), and the delay counter is cleared;
 - `x`, `osr`, `isr`, `pins` and `pindirs` keep their values;
 - the clock divider is held in its initial state.
 
 When `en` becomes 1, the SM starts executing at `start_addr` on its first tick
 (Section 3.1). Disabling an SM does **not** release its pins: the output enables in
-`pindirs` stay active (`src/sm.v:268`). This is the defined behaviour of ISA v1; a way to
+`pindirs` stay active (`src/sm.v:301`). This is the defined behaviour of ISA v1; a way to
 release an SM's pins is under consideration for ISA v2 (Section 11).
 
 ### 3.7 Pin timing at the chip boundary
@@ -233,10 +264,10 @@ and every pin, and programs may rely on them. A change to them is a change of th
 - **Input latency: 2 clocks.** SM inputs pass through a two-flip-flop synchronizer at the
   top level (`src/project.v:51-57`). A level that is present at the pad before rising edge
   `e1` is captured by the first stage at `e1` and is seen by the SMs from `e2` on. The first
-  tick that can act on it is the one at `e3` (`src/sm.v:140`), or later if the SM's next
+  tick that can act on it is the one at `e3` (`src/sm.v:150`), or later if the SM's next
   tick comes later.
 - **Output latency: 1 clock.** The pin values and output enables of all SMs are merged and
-  registered once more before they reach the pads (`src/core.v:187-193`). An instruction
+  registered once more before they reach the pads (`src/core.v:188-194`). An instruction
   that writes `pins` or `pindirs` on the tick at edge `e` changes the pad at edge `e + 1`.
 
 The figures count clock edges inside the chip. Pad and board delays come on top of them
@@ -261,9 +292,9 @@ Timeline with a tick on every clock (`P = 1`, `D = 0`):
 | (pad) | Input pin goes high, `a` clocks before `e1` (`0 < a <= 1`) | |
 | `e1` | First synchronizer stage captures the new level | `src/project.v:54` |
 | `e2` | Second stage: the SMs see the new level | `src/project.v:55` |
-| `e3` | `wait` executes (stall condition false) | `src/sm.v:140` |
-| `e4` | `set pins, 1` executes: the SM's `pins` register changes | `src/sm.v:140` |
-| `e5` | Output register: the output pad changes | `src/core.v:192` |
+| `e3` | `wait` executes (stall condition false) | `src/sm.v:150` |
+| `e4` | `set pins, 1` executes: the SM's `pins` register changes | `src/sm.v:150` |
+| `e5` | Output register: the output pad changes | `src/core.v:193` |
 
 For a tick period of `P` clocks and a delay `D` on the `WAIT`, with the `WAIT` already
 stalled when the input changes:
@@ -303,7 +334,7 @@ Notes:
 
 ### 4.1 Encoding
 
-Every instruction is 16 bits wide (`src/sm.v:99-109`):
+Every instruction is 16 bits wide (`src/sm.v:109-119`):
 
 ```
  15        12 11         8 7                         0
@@ -362,7 +393,7 @@ Each instruction is described by its encoding, its assembly syntax, its operatio
 stall condition. Operations are written in pseudocode; all assignments of one instruction
 take effect together at the end of the executing tick (Section 3.2). Unless stated
 otherwise, an instruction sets `pc = pc + 1` (modulo 64) and loads the delay counter with
-its delay field (`src/sm.v:216-217`).
+its delay field (`src/sm.v:215`, `src/sm.v:250`).
 
 Notation: `n` is the bit count of `IN`/`OUT` after mapping 0 to 32. `mask(n)` is a 32-bit
 value with the low `n` bits set. `pins_in` is the synchronized 16-bit input vector.
@@ -375,10 +406,10 @@ JMP   0x0 | delay | cond[7:6] | addr[5:0]
 
 | `cond` | Syntax | Jump taken when | Side effect | Source |
 |--------|--------|-----------------|-------------|--------|
-| `00` | `jmp label` | always | none | `src/sm.v:189` |
-| `01` | `jmp x--, label` | `x != 0` | `x = x - 1`, **always** | `src/sm.v:190`, `src/sm.v:254` |
-| `10` | `jmp !x, label` | `x == 0` | none | `src/sm.v:191` |
-| `11` | `jmp pin, label` | `pins_in[jmp_pin] == 1` | none | `src/sm.v:192` |
+| `00` | `jmp label` | always | none | `src/sm.v:199` |
+| `01` | `jmp x--, label` | `x != 0` | `x = x - 1`, **always** | `src/sm.v:200`, `src/sm.v:288` |
+| `10` | `jmp !x, label` | `x == 0` | none | `src/sm.v:201` |
+| `11` | `jmp pin, label` | `pins_in[jmp_pin] == 1` | none | `src/sm.v:202` |
 
 Operation:
 
@@ -404,13 +435,13 @@ WAIT  0x1 | delay | level[7] | src[6:5] | -[4] | idx[3:0]
 
 | `src` | Syntax | Pin tested | Source |
 |-------|--------|------------|--------|
-| `00` | `wait <level> gpio <idx>` | physical pin `idx` | `src/sm.v:127` |
-| `01` | `wait <level> pin <idx>` | physical pin `(in_base + idx) mod 16` | `src/sm.v:126-127` |
-| `1x` | reserved | none: the instruction never stalls | `src/sm.v:128` |
+| `00` | `wait <level> gpio <idx>` | physical pin `idx` | `src/sm.v:137` |
+| `01` | `wait <level> pin <idx>` | physical pin `(in_base + idx) mod 16` | `src/sm.v:136-137` |
+| `1x` | reserved | none: the instruction never stalls | `src/sm.v:138` |
 
 Operation: none (only `pc` and the delay counter are updated).
 
-Stall: while the tested pin is not equal to `level` (`src/sm.v:139`).
+Stall: while the tested pin is not equal to `level` (`src/sm.v:149`).
 
 Notes:
 
@@ -428,12 +459,12 @@ IN    0x2 | delay | src[7:5] | count[4:0]
 
 | `src` | Syntax | Source value | Source |
 |-------|--------|--------------|--------|
-| `000` | `in pins, n` | `pins_in >> in_base` (zero-extended to 32 bits) | `src/sm.v:173` |
-| `001` | `in x, n` | `x` | `src/sm.v:174` |
-| `011` | `in null, n` | 0 | `src/sm.v:175` |
-| other | reserved | 0 | `src/sm.v:175` |
+| `000` | `in pins, n` | `pins_in >> in_base` (zero-extended to 32 bits) | `src/sm.v:183` |
+| `001` | `in x, n` | `x` | `src/sm.v:184` |
+| `011` | `in null, n` | 0 | `src/sm.v:185` |
+| other | reserved | 0 | `src/sm.v:185` |
 
-Operation (`src/sm.v:178-181`, `src/sm.v:241`):
+Operation (`src/sm.v:188-191`, `src/sm.v:275`):
 
 ```
 bits = source & mask(n)
@@ -461,12 +492,12 @@ OUT   0x3 | delay | dest[7:5] | count[4:0]
 
 | `dest` | Syntax | Destination | Source |
 |--------|--------|-------------|--------|
-| `000` | `out pins, n` | `pins`, within the OUT group | `src/sm.v:233` |
-| `001` | `out x, n` | `x` | `src/sm.v:234` |
-| `100` | `out pindirs, n` | `pindirs`, within the OUT group | `src/sm.v:235` |
-| other | reserved | none (the OSR still shifts) | `src/sm.v:236` |
+| `000` | `out pins, n` | `pins`, within the OUT group | `src/sm.v:267` |
+| `001` | `out x, n` | `x` | `src/sm.v:268` |
+| `100` | `out pindirs, n` | `pindirs`, within the OUT group | `src/sm.v:269` |
+| other | reserved | none (the OSR still shifts) | `src/sm.v:270` |
 
-Operation (`src/sm.v:164-167`, `src/sm.v:230-237`):
+Operation (`src/sm.v:174-177`, `src/sm.v:264-271`):
 
 ```
 if out_shiftdir == 0:  data = osr & mask(n)          osr = osr >> n     (LSB first)
@@ -499,8 +530,8 @@ PULL  0x4 | delay | 0[7] | block[6] | -[5:0]
 
 | `block` | Syntax | TX FIFO not empty | TX FIFO empty | Source |
 |---------|--------|-------------------|---------------|--------|
-| 1 | `pull` (or `pull block`) | `osr = word`, pop | stall | `src/sm.v:137`, `src/sm.v:246` |
-| 0 | `pull noblock` | `osr = word`, pop | `osr = x`, no pop | `src/sm.v:142`, `src/sm.v:246` |
+| 1 | `pull` (or `pull block`) | `osr = word`, pop | stall | `src/sm.v:147`, `src/sm.v:280` |
+| 0 | `pull noblock` | `osr = word`, pop | `osr = x`, no pop | `src/sm.v:152`, `src/sm.v:280` |
 
 `word` is the oldest entry of the TX FIFO (first-word fall-through, `src/fifo.v:40`). The
 whole OSR is replaced.
@@ -518,10 +549,10 @@ PUSH  0x4 | delay | 1[7] | block[6] | -[5:0]
 
 | `block` | Syntax | RX FIFO not full | RX FIFO full | Source |
 |---------|--------|------------------|--------------|--------|
-| 1 | `push` (or `push block`) | push `isr`, `isr = 0` | stall | `src/sm.v:138`, `src/sm.v:143` |
-| 0 | `push noblock` | push `isr`, `isr = 0` | word dropped, RX overflow flag set, `isr = 0` | `src/sm.v:143`, `src/fifo.v:42`, `src/fifo.v:72-73` |
+| 1 | `push` (or `push block`) | push `isr`, `isr = 0` | stall | `src/sm.v:148`, `src/sm.v:153` |
+| 0 | `push noblock` | push `isr`, `isr = 0` | word dropped, RX overflow flag set, `isr = 0` | `src/sm.v:153`, `src/fifo.v:42`, `src/fifo.v:72-73` |
 
-The pushed value is the ISR before it is cleared (`src/sm.v:144`, `src/sm.v:249`).
+The pushed value is the ISR before it is cleared (`src/sm.v:154`, `src/sm.v:283`).
 
 Stall: blocking form only, while the RX FIFO is full.
 
@@ -536,12 +567,12 @@ SET   0x7 | delay | dest[7:5] | value[4:0]
 
 | `dest` | Syntax | Destination | Source |
 |--------|--------|-------------|--------|
-| `000` | `set pins, v` | `pins`, within the SET group | `src/sm.v:222` |
-| `001` | `set x, v` | `x = v` (zero-extended) | `src/sm.v:223` |
-| `100` | `set pindirs, v` | `pindirs`, within the SET group | `src/sm.v:224` |
-| other | reserved | none | `src/sm.v:225` |
+| `000` | `set pins, v` | `pins`, within the SET group | `src/sm.v:256` |
+| `001` | `set x, v` | `x = v` (zero-extended) | `src/sm.v:257` |
+| `100` | `set pindirs, v` | `pindirs`, within the SET group | `src/sm.v:258` |
+| other | reserved | none | `src/sm.v:259` |
 
-Operation (`src/sm.v:152-156`):
+Operation (`src/sm.v:162-166`):
 
 ```
 pins:     pins    = (pins    & ~set_mask) | ((v << set_base) & set_mask)
@@ -563,7 +594,7 @@ Notes:
 ### 5.8 Reserved opcodes
 
 Opcodes `0x5`, `0x6` and `0x8`-`0xF` execute as a no-operation: no register other than
-`pc` and the delay counter changes, and they never stall (`src/sm.v:258`). Their delay
+`pc` and the delay counter changes, and they never stall (`src/sm.v:291`). Their delay
 field is honoured, so for example `0xF000` is a one-tick no-operation and `0xFF00` waits
 16 ticks.
 
@@ -584,7 +615,7 @@ the bit order on the wire.
 | 0 (right) | the low `n` bits | LSB first | `[7:0]` | UART |
 | 1 (left)  | the high `n` bits | MSB first | `[31:24]` | SPI, I2C |
 
-Sources: `src/sm.v:164-166` (SM), `src/host_ctrl.v:151`, `src/host_ctrl.v:278` (host).
+Sources: `src/sm.v:174-176` (SM), `src/host_ctrl.v:151`, `src/host_ctrl.v:278` (host).
 
 The host command TX_BYTES aligns each byte to the end of the word that the SM consumes
 first, so eight `out pins, 1` instructions after a `PULL` always send the byte in the
@@ -601,14 +632,14 @@ Example (`out_shiftdir = 0`, byte `0x4B` = `0b0100_1011` sent with TX_BYTES): su
 | 0 (right) | bit 31 | `isr[31:24]` | bit 24 (LSB of the byte) | UART (LSB first) |
 | 1 (left)  | bit 0  | `isr[7:0]`   | bit 7 (MSB of the byte) | SPI, I2C (MSB first) |
 
-Source: `src/sm.v:179-181`.
+Source: `src/sm.v:189-191`.
 
 In both cases the received byte has its natural bit order inside the word; only its
 position differs. The host extracts it with `word >> 24` (right) or `word & 0xFF` (left).
 
 ### 6.3 Bit count 0
 
-A bit count of 0 in `IN` or `OUT` means 32 bits (`src/sm.v:159`). `OUT` with 32 bits moves
+A bit count of 0 in `IN` or `OUT` means 32 bits (`src/sm.v:169`). `OUT` with 32 bits moves
 the whole OSR and leaves it 0; `IN` with 32 bits replaces the whole ISR.
 
 ---
@@ -675,7 +706,7 @@ another SM (pins 8..15 are read back from the pad).
 
 ### 8.2 Pin groups
 
-Each SM has two output groups, defined by PINCTRL (`src/sm.v:149-153`):
+Each SM has two output groups, defined by PINCTRL (`src/sm.v:159-163`):
 
 | Group | Used by | Pins | Size |
 |-------|---------|------|------|
@@ -691,7 +722,7 @@ Inputs are addressed relative to `in_base` (`IN pins`, `WAIT ... pin`); `JMP pin
 ### 8.3 Output enable
 
 An SM drives a pin when its `pindirs` bit is 1 **and** the pin belongs to its OUT or SET
-group (`src/sm.v:268`):
+group (`src/sm.v:301`):
 
 ```
 pins_oe = pindirs & (out_mask | set_mask)
@@ -702,13 +733,13 @@ Because `pindirs` resets to 0, a program must enable its outputs, typically with
 
 ### 8.4 Several SMs on one pin
 
-The pin values of all SMs are merged (`src/core.v:170-181`):
+The pin values of all SMs are merged (`src/core.v:171-182`):
 
 - If one or more SMs drive a pin, the **highest-numbered** of them sets its value.
 - If no SM drives a pin, its value is 0 and it is not driven.
 
 The merged values and enables are registered before they reach the pads
-(`src/core.v:187-193`; Section 3.7).
+(`src/core.v:188-194`; Section 3.7).
 
 ### 8.5 Open-drain operation
 
@@ -800,7 +831,7 @@ Source: `src/core.v:138-148`.
 Configuration fields are used directly by the SM, so a change takes effect on the next
 clock, even while the SM runs. `start_addr` is used only while the SM is disabled
 (Section 3.6). To keep behaviour predictable, change CLKDIV and PINCTRL only while the SM
-is disabled.
+is disabled. The effect of IMEM_WRITE on running SMs is given in Section 3.2.
 
 Typical bring-up sequence:
 
