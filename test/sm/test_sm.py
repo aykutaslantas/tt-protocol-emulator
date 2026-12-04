@@ -100,6 +100,9 @@ async def start_sm(dut, prog, fifo=None, period_ps=10_000, **cfg):
     for name, value in c.items():
         getattr(dut, name).value = value
     dut.en.value = 0
+    dut.wrap_en.value = 0
+    dut.wrap_top.value = 0
+    dut.wrap_bottom.value = 0
     dut.instr.value = NOP
     dut.tx_empty.value = 1
     dut.tx_data.value = 0

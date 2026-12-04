@@ -16,7 +16,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, Timer
 
 from protoemu import (JMP, SET_PINDIRS, UART_RX_PROG, pack_clkdiv, pack_pinctrl_v1,
-                      uart_receive, uart_tx_with_oe)
+                      uart_receive, uart_rx_v2, uart_tx_v2_with_oe, uart_tx_with_oe)
 from host import (ProtoEmuHost, REG_CTRL, REG_STATUS, REG_CLKDIV, REG_PINCTRL,
                   rx_empty, rx_overflow)
 
@@ -158,4 +158,57 @@ async def test_uart_loopback_via_spi(dut):
                 break
     got = bytes(w >> 24 for w in words)                     # byte ISR[31:24]'te
     dut._log.info(f"RX_READ: {[hex(w) for w in words]} -> {got!r}")
+    assert got == msg
+
+def REG_EXECCTRL(n):
+    return 0x18 + n
+
+
+@cocotb.test()
+async def test_uart_loopback_v2_via_spi(dut):
+    """ISA v2 wrap, uctan uca: EXECCTRL SPI ile yazilir, RX v2 (10 word) 0'da,
+    TX v2 (7 word + prolog) arkasinda. Ayni loopback: SM0 TX -> uio[0] -> SM1 RX -> RX_READ.
+    v1 loopback 24 word kullaniyordu, bu 20."""
+    host = await start(dut)
+
+    async def wire_uio0():
+        # Kartta uio[0]'a takili kablo: surulmuyorsa pull-up ile 1 (UART idle)
+        while True:
+            oe = int(dut.uio_oe.value) & 1
+            val = (int(dut.uio_out.value) & 1) if oe else 1
+            dut.uio_in.value = val
+            await FallingEdge(dut.clk)
+
+    cocotb.start_soon(wire_uio0())
+
+    PIN = 8                                                 # uio[0] = SM pin 8
+    rx_prog, rx_exec = uart_rx_v2(0)
+    tx_prog, tx_start, tx_exec = uart_tx_v2_with_oe(base=len(rx_prog))
+    await host.imem_write(0, rx_prog + tx_prog)
+    await host.reg_write(REG_CLKDIV(0), pack_clkdiv(4))    # TX: 8 tick/bit -> 32 cycle/bit
+    await host.reg_write(REG_CLKDIV(1), pack_clkdiv(2))    # RX: 16 tick/bit -> 32 cycle/bit
+    await host.reg_write(REG_PINCTRL(0), pack_pinctrl_v1(out_base=PIN, set_base=PIN,
+                                                         start_addr=tx_start))
+    await host.reg_write(REG_PINCTRL(1), pack_pinctrl_v1(out_count=0, set_count=0,
+                                                         start_addr=0, in_base=PIN,
+                                                         jmp_pin=PIN))
+    await host.reg_write(REG_EXECCTRL(0), tx_exec)
+    await host.reg_write(REG_EXECCTRL(1), rx_exec)
+    assert await host.reg_read(REG_EXECCTRL(0)) == tx_exec
+    assert await host.reg_read(REG_EXECCTRL(1)) == rx_exec
+    await host.reg_write(REG_CTRL, 0b0011)                  # config'ten sonra enable
+
+    msg = b"Hi!"
+    await host.tx_bytes(0, msg)
+
+    words = []
+    for _ in range(50):                                     # STATUS'a bak, varsa oku
+        status = await host.reg_read(REG_STATUS)
+        assert not rx_overflow(status, 1), f"RX overflow, STATUS = {status:#07x}"
+        if not rx_empty(status, 1):
+            words += await host.rx_read(1, 1)
+            if len(words) == len(msg):
+                break
+    got = bytes(w >> 24 for w in words)                     # byte ISR[31:24]'te
+    dut._log.info(f"v2 RX_READ: {[hex(w) for w in words]} -> {got!r}")
     assert got == msg

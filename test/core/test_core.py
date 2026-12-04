@@ -56,6 +56,7 @@ async def setup(dut):
     dut.pins_in.value = 0
     dut.cfg_clkdiv.value = 0
     dut.cfg_pinctrl.value = 0
+    dut.cfg_execctrl.value = 0
     await reset(dut)
 
 

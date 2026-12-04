@@ -20,6 +20,8 @@
  *                        (yazma, W1C: [11:8] ve [23:20]'de 1 olan bitlerin overflow'u temizlenir)
  *   0x10+2n  SMn_CLKDIV
  *   0x11+2n  SMn_PINCTRL
+ *   0x18+n   SMn_EXECCTRL [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en
+ *                        (diger bitler rezerve: yazma etkisiz, okuma 0. Reset 0 = v1 davranisi)
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -62,8 +64,13 @@ module host_ctrl #(
     // core: kontrol ve config
     output reg  [NSM-1:0]    sm_en,
     output reg  [NSM*32-1:0] cfg_clkdiv,
-    output reg  [NSM*32-1:0] cfg_pinctrl
+    output reg  [NSM*32-1:0] cfg_pinctrl,
+    output wire [NSM*32-1:0] cfg_execctrl  // SM basina 32 bit port; sadece alt EXEC_W bit flop
 );
+
+  // EXECCTRL'de implemente edilen bit sayisi. Side-set gelince 22 olur.
+  // Sadece bu kadar flop vardir; portun ust bitleri sabit 0 (synthesis siler).
+  localparam integer EXEC_W = 13;
 
   // ---------------------------------------------------------------
   // 1. State'ler: "frame'in neresindeyim?"
@@ -88,6 +95,7 @@ module host_ctrl #(
   reg [1:0] sm_sel;       // TX_BYTES / TX_WORDS / RX_READ hedef SM'i
   reg [5:0] imem_addr;    // IMEM_WRITE adres sayaci
   reg       word_ok;      // RX_READ: gonderilen word gercek mi (bakarken FIFO dolu muydu)
+  reg [NSM*EXEC_W-1:0] exec_q;   // EXECCTRL: SM basina EXEC_W bit
 
   // Veri register'lari (reset'siz)
   reg [7:0]  imem_hi;     // instruction'in ust byte'i, lo gelene kadar bekler
@@ -96,6 +104,14 @@ module host_ctrl #(
 
   // 4. byte geldigi anda tam kelime
   wire [31:0] word = {acc, rx_byte};
+
+  // EXECCTRL portu: her SM'in EXEC_W biti, ust bitler 0
+  genvar g;
+  generate
+    for (g = 0; g < NSM; g = g + 1) begin : g_exec
+      assign cfg_execctrl[g*32 +: 32] = {{(32-EXEC_W){1'b0}}, exec_q[g*EXEC_W +: EXEC_W]};
+    end
+  endgenerate
 
   // ---------------------------------------------------------------
   // 2. Register okuma (kombinasyonel). Adres = o an gelen byte.
@@ -111,8 +127,12 @@ module host_ctrl #(
     status[20 +: NSM]  = rx_overflow;
   end
 
-  wire rd_is_cfg = (rx_byte[7:4]  == 4'h1) && (rx_byte[3:1]  < NSM);
-  wire wr_is_cfg = (reg_addr[7:4] == 4'h1) && (reg_addr[3:1] < NSM);
+  // 0x10..0x17: CLKDIV/PINCTRL. NSM=4 iken [3:1] < 4 kosulu 0x18.. adreslerini disarida birakir.
+  wire rd_is_cfg  = (rx_byte[7:4]  == 4'h1)     && (rx_byte[3:1]  < NSM);
+  wire wr_is_cfg  = (reg_addr[7:4] == 4'h1)     && (reg_addr[3:1] < NSM);
+  // 0x18..0x1B: EXECCTRL
+  wire rd_is_exec = (rx_byte[7:3]  == 5'b00011) && (rx_byte[2:0]  < NSM);
+  wire wr_is_exec = (reg_addr[7:3] == 5'b00011) && (reg_addr[2:0] < NSM);
 
   reg [31:0] rd_val;
   always @(*) begin
@@ -124,6 +144,8 @@ module host_ctrl #(
     else if (rd_is_cfg)
       rd_val = rx_byte[0] ? cfg_pinctrl[rx_byte[3:1]*32 +: 32]
                           : cfg_clkdiv [rx_byte[3:1]*32 +: 32];
+    else if (rd_is_exec)
+      rd_val[EXEC_W-1:0] = exec_q[rx_byte[1:0]*EXEC_W +: EXEC_W];
   end
 
   // RX_READ: hangi SM? Komut byte'inda sm_sel henuz yazilmadi -> rx_byte'tan al
@@ -170,6 +192,7 @@ module host_ctrl #(
       sm_en        <= {NSM{1'b0}};
       cfg_clkdiv   <= {NSM*32{1'b0}};
       cfg_pinctrl  <= {NSM*32{1'b0}};
+      exec_q       <= {NSM*EXEC_W{1'b0}};
     end else begin
       // Pulse'lar: varsayilan 0, sadece ilgili cycle'da 1
       imem_we      <= 1'b0;
@@ -235,6 +258,8 @@ module host_ctrl #(
                 if (reg_addr[0]) cfg_pinctrl[reg_addr[3:1]*32 +: 32] <= word;
                 else             cfg_clkdiv [reg_addr[3:1]*32 +: 32] <= word;
               end
+              else if (wr_is_exec)
+                exec_q[reg_addr[1:0]*EXEC_W +: EXEC_W] <= word[EXEC_W-1:0];
             end
           end
 
