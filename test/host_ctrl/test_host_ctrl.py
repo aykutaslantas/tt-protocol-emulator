@@ -318,3 +318,34 @@ async def test_rx_read_invalid_sm(dut):
         assert s == [0] * 5, s
     assert log["pop"] == [], log["pop"]
     assert list(q) == [0x12345678]
+
+@cocotb.test()
+async def test_execctrl_readback(dut):
+    """EXECCTRL (0x18+n): yaz/oku, rezerve bitler 0, CLKDIV/PINCTRL ile aliasing yok."""
+    await setup(dut)
+    # Once butun CLKDIV/PINCTRL'lere bilinen degerler
+    for a in range(0x10, 0x18):
+        await reg_write(dut, a, 0xC0DE0000 | a)
+
+    # Her SM'e farkli bir deger: wrap_en=1, wrap_top=10+n, wrap_bottom=n
+    vals = [(1 << 12) | ((10 + n) << 6) | n for n in range(NSM)]
+    for n in range(NSM):
+        await reg_write(dut, 0x18 + n, vals[n])
+    for n in range(NSM):
+        assert cfg(dut, "cfg_execctrl", n) == vals[n]
+        assert await reg_read(dut, 0x18 + n) == vals[n]
+
+    # Mask: sadece [12:0] saklanir
+    await reg_write(dut, 0x18, 0xFFFFFFFF)
+    assert cfg(dut, "cfg_execctrl", 0) == 0x00001FFF
+    assert await reg_read(dut, 0x18) == 0x00001FFF
+
+    # 0x1C..0x1F: tanimsiz, yazma etkisiz, okuma 0
+    for a in (0x1C, 0x1F):
+        await reg_write(dut, a, 0xFFFFFFFF)
+        assert await reg_read(dut, a) == 0
+    assert [cfg(dut, "cfg_execctrl", n) for n in range(NSM)] == [0x1FFF] + vals[1:]
+
+    # CLKDIV/PINCTRL hic degismedi
+    for a in range(0x10, 0x18):
+        assert await reg_read(dut, a) == 0xC0DE0000 | a, hex(a)

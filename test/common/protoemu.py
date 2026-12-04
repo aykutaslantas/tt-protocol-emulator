@@ -399,3 +399,36 @@ def i2c_result(word):
     """RX word'u -> (data, ack_biti). ack_biti 0 = ACK."""
     return (word >> 1) & 0xFF, word & 1
 
+# ======================================================================
+# ISA v2: wrap (EXECCTRL, 0x18 + n)
+# ======================================================================
+def pack_execctrl(wrap_bottom=0, wrap_top=0, wrap_en=1):
+    """EXECCTRL: [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en."""
+    return ((wrap_en & 1) << 12) | ((wrap_top & 0x3F) << 6) | (wrap_bottom & 0x3F)
+
+
+# UART TX v2: kapanistaki JMP(1) yerine wrap (6 -> 1). 7 word.
+# Stop biti 9 tick (v1'de JMP yuzunden 10): yine >= 1 bit.
+UART_TX_V2 = UART_PROG[:7]
+UART_TX_V2_WRAP = (1, 6)            # (wrap_bottom, wrap_top), programa goreli
+
+
+def uart_tx_v2_with_oe(base=0):
+    """UART_TX_V2 + pindirs prologu (uart_tx_with_oe ile ayni sira).
+    Prolog wrap_top'tan sonra durur, wrap onu etkilemez.
+    Donus: (program, start_addr, execctrl)."""
+    prog = relocate(UART_TX_V2, base) + [SET_PINS(1), SET_PINDIRS(1), JMP(base)]
+    bot, top = UART_TX_V2_WRAP
+    return prog, base + len(UART_TX_V2), pack_execctrl(base + bot, base + top)
+
+
+# UART RX v2: good yolundaki 10-12 kopyasi yerine wrap (9 -> 0). 10 word.
+# Zamanlama v1 ile ayni: PUSH t+151, wrap ile WAIT(0) t+152 (kopya da t+152'deydi).
+UART_RX_V2 = UART_RX_PROG[:10]
+UART_RX_V2_WRAP = (0, 9)
+
+
+def uart_rx_v2(base=0):
+    """Donus: (program, execctrl). start_addr = base."""
+    bot, top = UART_RX_V2_WRAP
+    return relocate(UART_RX_V2, base), pack_execctrl(base + bot, base + top)
