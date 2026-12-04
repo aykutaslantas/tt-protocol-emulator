@@ -27,9 +27,10 @@
  * okunur (imem_addr) ve sonuc instr_q flop'una yazilir. Boylece instr_q her
  * zaman imem[pc]'yi tutar ve decode/execute imem okumasini beklemez. Program
  * acisindan zamanlama v1 ile birebir aynidir (JMP aninda etki eder).
- * Kural: calisan SM, PC'sindeki word'un bir kopyasini tutar. O word SM calisirken
- * yeniden yazilirsa yeni deger SM o instruction'dan ayrildiktan sonra etkili olur.
- * Diger adreslere yazmalar hemen gorunur (calisan SM'ler varken program yuklenebilir).
+ * Kural: calisan SM, PC'sindeki word'un bir kopyasini tutar. O word yeniden
+ * yazilirsa yeni deger SM o adrese bir sonraki gidisinde etkili olur. SM'in bir
+ * adrese gectigi clock'ta o adres yazilirsa SM eski word'u alir. SM'in ugramadigi
+ * adreslere yazmanin etkisi yoktur (calisan SM'ler varken program yuklenebilir). isa.md 3.2
  */
 
 `default_nettype none
