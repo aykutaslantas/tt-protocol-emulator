@@ -1,5 +1,5 @@
 /*
- * core.v - NSM adet state machine + paylasilan instruction memory + TX/RX FIFO'lar (ISA v1)
+ * core.v - NSM adet state machine + paylasilan instruction memory + TX/RX FIFO'lar (ISA v1 + wrap)
  *
  *   - Her SM'in bir TX FIFO'su (host -> SM) ve bir RX FIFO'su (SM -> host) var.
  *   - Tum SM'ler ayni pins_in'i gorur (senkronizasyon project.v'de yapilir).
@@ -47,6 +47,8 @@ module core #(
                                             // [16] out_shiftdir, [22:17] start_addr,
                                             // [26:23] in_base, [30:27] jmp_pin,
                                             // [31] in_shiftdir
+    input  wire [NSM*32-1:0] cfg_execctrl,  // [5:0] wrap_bottom, [11:6] wrap_top,
+                                            // [12] wrap_en (diger bitler rezerve)
 
     // Pinler
     input  wire [15:0]       pins_in,       // senkronize edilmis girisler (project.v)
@@ -84,8 +86,9 @@ module core #(
   genvar i;
   generate
     for (i = 0; i < NSM; i = i + 1) begin : g_sm
-      wire [31:0] clkdiv  = cfg_clkdiv [i*32 +: 32];
-      wire [31:0] pinctrl = cfg_pinctrl[i*32 +: 32];
+      wire [31:0] clkdiv   = cfg_clkdiv  [i*32 +: 32];
+      wire [31:0] pinctrl  = cfg_pinctrl [i*32 +: 32];
+      wire [31:0] execctrl = cfg_execctrl[i*32 +: 32];
 
       // TX FIFO -> SM
       wire [31:0] txf_data;
@@ -146,6 +149,9 @@ module core #(
           .in_base     (pinctrl[26:23]),
           .in_shiftdir (pinctrl[31]),
           .jmp_pin     (pinctrl[30:27]),
+          .wrap_bottom (execctrl[5:0]),
+          .wrap_top    (execctrl[11:6]),
+          .wrap_en     (execctrl[12]),
           .pc_o        (),                    // sadece gozlem icin, core'da kullanilmiyor
           .imem_addr   (pcs[i*AW +: AW]),     // prefetch: bir sonraki instruction'in adresi
           .instr       (instrs[i*16 +: 16]),

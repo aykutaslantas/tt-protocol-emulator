@@ -1,5 +1,5 @@
 /*
- * sm.v - Protocol emulator state machine (ISA v1, next-PC prefetch)
+ * sm.v - Protocol emulator state machine (ISA v1 + wrap, next-PC prefetch)
  * SPDX-License-Identifier: Apache-2.0
  *
  * Instruction (16 bit): [15:12] opcode, [11:8] delay, [7:0] operand
@@ -18,11 +18,19 @@
  *
  * Her instruction 1 tick + delay tick surer (stall haric).
  *
+ * Wrap (EXECCTRL): wrap_en=1 iken wrap_top adresindeki instruction jump ETMEDEN
+ * execute olursa sonraki PC pc+1 yerine wrap_bottom olur. Ekstra tick harcamaz.
+ * Kosulu tutmayan (alinmayan) JMP de wrap eder; alinan JMP her zaman kazanir.
+ * wrap_en=0 (reset) -> v1 davranisi.
+ *
  * Fetch (next-PC prefetch): imem, bir SONRAKI clock'ta gecerli olacak PC ile
  * okunur (imem_addr) ve sonuc instr_q flop'una yazilir. Boylece instr_q her
  * zaman imem[pc]'yi tutar ve decode/execute imem okumasini beklemez. Program
  * acisindan zamanlama v1 ile birebir aynidir (JMP aninda etki eder).
- * Kural: imem SM calisirken yazilmamali (yazilirsa davranis tanimsiz).
+ * Kural: calisan SM, PC'sindeki word'un bir kopyasini tutar. O word yeniden
+ * yazilirsa yeni deger SM o adrese bir sonraki gidisinde etkili olur. SM'in bir
+ * adrese gectigi clock'ta o adres yazilirsa SM eski word'u alir. SM'in ugramadigi
+ * adreslere yazmanin etkisi yoktur (calisan SM'ler varken program yuklenebilir). isa.md 3.2
  */
 
 `default_nettype none
@@ -32,18 +40,21 @@ module sm (
     input  wire        rst_n,
     input  wire        en,
 
-    // Config (PINCTRL / CLKDIV register'larindan)
+    // Config (PINCTRL / CLKDIV / EXECCTRL register'larindan)
     input  wire [15:0] clkdiv_int,    // tick periyodunun tam kismi
     input  wire [7:0]  clkdiv_frac,   // kesirli kisim (/256)
     input  wire [3:0]  out_base,      // OUT grubunun ilk pini
     input  wire [4:0]  out_count,     // OUT grubunda kac pin (0..16)
     input  wire [3:0]  set_base,      // SET grubunun ilk pini
-    input  wire [2:0]  set_count,     // SET grubunda kac pin (0..5)
+    input  wire [2:0]  set_count,     // SET grubunda kac pin (0..7)
     input  wire        out_shiftdir,  // 0: saga (LSB once), 1: sola (MSB once)
     input  wire [5:0]  start_addr,    // en=0 iken PC'nin bekledigi adres
     input  wire [3:0]  in_base,       // IN ve WAIT(goreli) icin "pin 0"
     input  wire        in_shiftdir,   // 0: saga (yeni bitler ustten), 1: sola (alttan)
     input  wire [3:0]  jmp_pin,       // JMP PIN'in baktigi pin (mutlak)
+    input  wire        wrap_en,       // 1: wrap_top -> wrap_bottom donusu aktif
+    input  wire [5:0]  wrap_top,      // dongunun son instruction'i
+    input  wire [5:0]  wrap_bottom,   // donulecek adres
 
     // Instruction memory
     output wire [5:0]  pc_o,          // o anki PC (gozlem/test icin)
@@ -205,15 +216,20 @@ module sm (
 
   // ---------------------------------------------------------------
   // Fetch: PC ve instr_q
-  //   seq_pc: bu instruction execute olursa PC'nin alacagi deger.
+  //   nxt: jump olmazsa gidilecek adres (pc+1 ya da wrap_bottom). Sadece
+  //        flop'lardan (pc, EXECCTRL) hesaplanir; jump karari ile PARALEL hazirlanir.
+  //   seq_pc: bu instruction execute olursa PC'nin alacagi deger. Gec gelen
+  //        jump karari sadece bu son 2:1 mux'a girer (critical path uzamaz).
   //   imem_addr: SM kapaliyken start_addr, calisirken seq_pc.
   //   instr_q sadece PC degistiginde (execute) ya da SM kapaliyken yuklenir;
   //   stall/delay sirasinda PC ile birlikte sabit kalir. Boylece stall, imem
   //   adres yoluna degil sadece son 2:1 mux'a girer.
   //   instr_q reset'siz: SM kapaliyken her clock imem[start_addr] ile dolar.
   // ---------------------------------------------------------------
-  wire [5:0] seq_pc = (opcode == OP_JMP && jmp_taken) ? jmp_addr : pc + 6'd1;
-  assign imem_addr  = en ? seq_pc : start_addr;
+  wire       at_wrap = wrap_en && (pc == wrap_top);
+  wire [5:0] nxt     = at_wrap ? wrap_bottom : pc + 6'd1;
+  wire [5:0] seq_pc  = (opcode == OP_JMP && jmp_taken) ? jmp_addr : nxt;
+  assign imem_addr   = en ? seq_pc : start_addr;
 
   always @(posedge clk) begin
     if (!en || exec)
