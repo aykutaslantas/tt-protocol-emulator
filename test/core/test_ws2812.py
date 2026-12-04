@@ -12,7 +12,6 @@ import os
 import sys
 
 import cocotb
-from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 from cocotb.utils import get_sim_time
 
@@ -23,7 +22,7 @@ sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
 import asm                                                    # noqa: E402
 from models.ws2812 import Ws2812Chain, monitor               # noqa: E402
 from protoemu import pack_clkdiv, pack_pinctrl_v1             # noqa: E402
-from test_core import NSM, configure, feeder, load_program, reset  # noqa: E402
+from test_core import NSM, configure, feeder, load_program, setup  # noqa: E402
 
 PROG = asm.assemble_file(os.path.join(HERE, "..", "..", "tools", "programs", "ws2812.haay"))
 CLK_PS = 16666                       # 60 MHz (system testleriyle ayni; cocotb cift periyot ister)
@@ -35,19 +34,9 @@ def ws2812_pinctrl(pin):
     return pack_pinctrl_v1(out_base=pin, out_count=1, set_base=pin, set_count=1, shiftdir=1)
 
 
-async def setup_60mhz(dut):
-    """test_core.setup ile ayni, ama cipin gercek clock'u: WS2812 zamanlamasi mutlak (ns)."""
-    cocotb.start_soon(Clock(dut.clk, CLK_PS, unit="ps").start())
-    for name in ("imem_we", "imem_waddr", "imem_wdata", "tx_push", "tx_push_data",
-                 "tx_clear_ovf", "rx_pop", "rx_clear_ovf", "pins_in", "cfg_clkdiv",
-                 "cfg_pinctrl"):
-        getattr(dut, name).value = 0
-    await reset(dut)
-
-
 async def start(dut, pins):
     """Programi yukle, verilen SM'leri verilen pinlerle baslat; her SM icin bir zincir modeli."""
-    await setup_60mhz(dut)
+    await setup(dut, CLK_PS, "ps")      # cipin gercek clock'u: WS2812 zamanlamasi mutlak (ns)
     await load_program(dut, PROG.words)
     pinctrls = [ws2812_pinctrl(pins[i]) if i < len(pins) else 0 for i in range(NSM)]
     await configure(dut, [pack_clkdiv(5)] * NSM, pinctrls)
@@ -71,7 +60,7 @@ def words(pixels):
     return [p << 8 for p in pixels]
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_ws2812_chain(dut):
     """8 LED: renkler dogru, zamanlama hatasi yok, her bit tam 75 clock (1.25 us), yuksek 25/50 clock."""
     pixels = [0xFF0000, 0x00FF00, 0x0000FF, 0xA5F00F, 0x123456, 0x000000, 0xFFFFFF, 0x010080]
@@ -89,7 +78,7 @@ async def test_ws2812_chain(dut):
     assert {clocks(h) for _, h in chain.pulses} == {25, 50}
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_ws2812_two_chains_concurrent(dut):
     """Iki SM, ayni program, iki zincir (uo_out[5] ve uio[4]): birbirini etkilemez."""
     a = [0x112233, 0x445566, 0x778899, 0xAABBCC, 0xDDEEFF]
@@ -104,7 +93,7 @@ async def test_ws2812_two_chains_concurrent(dut):
     assert chains[1].frames == [b]
 
 
-@cocotb.test()
+@cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_ws2812_two_updates(dut):
     """Host iki guncelleme arasinda bekler: hat > 50 us dusuk kalir, iki ayri latch."""
     first, second = [0x0F0F0F, 0xF0F0F0], [0x00FF00, 0xFF0000, 0x0000FF]
