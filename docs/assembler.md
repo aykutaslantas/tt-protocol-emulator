@@ -141,9 +141,11 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `uart_rx.haay` | UART receiver, 8N1, 16x oversampling, back-to-back frames | 13 |
 | `spi_master.haay` | SPI master, mode 0, MSB first, chip select per transfer | 17 |
 | `i2c_master.haay` | I2C master: START, STOP, byte write and read, ACK, clock stretching | 26 |
+| `ws2812.haay` | WS2812 LED chain driver, 800 kHz, 24 bits per LED | 14 |
 
-These programs produce exactly the machine code used by the RTL tests in `test/`, so every
-one of them is verified in simulation.
+The UART, SPI and I2C programs produce exactly the machine code used by the RTL tests in
+`test/`, so every one of them is verified in simulation. All programs also run on the
+instruction set simulator against device models ([iss.md](iss.md)).
 
 ## Tests
 

@@ -144,6 +144,11 @@ python -m pytest tools/tests
   level against device models written from the program headers: a UART receiver and
   transmitter (including back-to-back frames at -4.5 % and +3.5 % baud error and a framing
   error), an SPI mode 0 target, and an I2C target with clock stretching.
+- `test_ws2812.py`: the WS2812 LED chain model in `test/common/models/` is tested on its
+  own (every timing violation is reported), then `ws2812.haay` runs on the model at chip
+  level: colours, exact bit timing across LED boundaries, latch when the host pauses, and
+  detection of a host underrun. The RTL tests in `test/core/test_ws2812.py` use the same
+  device model.
 
 The tests were checked by mutation: each rule of the model was broken on purpose, one at
 a time, and the tests failed for every change that alters observable behaviour.
