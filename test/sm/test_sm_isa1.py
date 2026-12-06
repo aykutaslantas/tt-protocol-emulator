@@ -75,7 +75,9 @@ async def setup(dut, prog, pins_init=0, **cfg):
     b.pins = pins_init
     defaults = dict(clkdiv_int=1, clkdiv_frac=0, out_base=0, out_count=0, set_base=0,
                     set_count=1, out_shiftdir=0, start_addr=0, in_base=0, in_shiftdir=0,
-                    jmp_pin=0, wrap_en=0, wrap_top=0, wrap_bottom=0)
+                    jmp_pin=0, wrap_en=0, wrap_top=0, wrap_bottom=0,
+                    side_base=0, side_count=0, side_pindir=0, side_opt=0,
+                    release_on_disable=0)
     defaults.update(cfg)
     dut.rst_n.value = 0
     dut.en.value = 0
@@ -437,3 +439,189 @@ async def test_uart_rx_v2(dut):
     await ClockCycles(dut.clk, 2 * NOMINAL, rising=False)
     got = [(p >> 24) & 0xFF for p in b.pushes]
     assert got == [0xA7], f"v2 framing: {bytes(got).hex()}"
+
+# ------------------------------------------------------------------
+# Side-set ve release_on_disable (EXECCTRL [21:13])
+# ------------------------------------------------------------------
+def side_field(count, opt, s=0, delay=0, en=1):
+    """[11:8] alanini side-set tablosuna gore kur (isa-v2-proposal 4.1).
+    count + opt bit ustten alinir: [11] en (opt=1 ise), sonra s1 s0, en altta delay."""
+    nb = count + opt
+    assert 0 <= delay < (1 << (4 - nb)), "delay, side bitlerine tasiyor"
+    f = delay
+    if count:
+        f |= s << (4 - nb)
+    if opt and en:
+        f |= 1 << 3
+    return f
+
+
+def with_side(word, field):
+    """Delay'i 0 olan bir instruction'a [11:8] alanini ekle."""
+    assert word & 0x0F00 == 0
+    return word | (field << 8)
+
+
+async def trace(dut, n, f):
+    """Sonraki n dusen kenarda f()'nin degeri."""
+    out = []
+    for _ in range(n):
+        await FallingEdge(dut.clk)
+        out.append(f())
+    return out
+
+
+def run_lengths(seq):
+    """[1,1,0,0,0] -> [(1,2),(0,3)]"""
+    out = []
+    for v in seq:
+        if out and out[-1][0] == v:
+            out[-1][1] += 1
+        else:
+            out.append([v, 1])
+    return [tuple(r) for r in out]
+
+
+def pins_field(dut, base, width):
+    return (int(dut.pins_out.value) >> base) & ((1 << width) - 1)
+
+
+def oe_bit(dut, n):
+    return (int(dut.pins_oe.value) >> n) & 1
+
+
+@cocotb.test()
+async def test_sideset_basic(dut):
+    """side_count=2: her instruction s1 s0'i side_base, side_base+1'e yazar, ayni clock'ta.
+    Side pinleri pins_mask'e eklenir."""
+    f = lambda s: side_field(2, 0, s)
+    prog = [with_side(SET_X(0), f(0b01)),
+            with_side(SET_X(0), f(0b10)),
+            with_side(SET_X(0), f(0b11)),
+            with_side(JMP(3), f(0b00))]
+    await setup(dut, prog, side_base=4, side_count=2)
+    assert await trace(dut, 5, lambda: pins_field(dut, 4, 2)) == [0b01, 0b10, 0b11, 0, 0]
+    assert int(dut.pins_mask.value) & 0x0030 == 0x0030, hex(int(dut.pins_mask.value))
+    assert int(dut.pins_oe.value) == 0, "pindirs 0 iken side pinleri surulmemeli"
+
+
+@cocotb.test()
+async def test_sideset_delay_range(dut):
+    """Tablonun her satiri: side bitleri delay'e sizmaz, delay kalan bitlerle tam calisir.
+    Pin s0 her instruction'da degisir; high ve low run'lari tam (max_delay + 1) tick."""
+    for count, opt, max_delay in ((1, 0, 7), (2, 0, 3), (1, 1, 3), (2, 1, 1)):
+        ones = (1 << count) - 1
+        prog = [with_side(SET_X(0), side_field(count, opt, ones, max_delay)),
+                with_side(JMP(0), side_field(count, opt, 0, max_delay))]
+        await setup(dut, prog, side_base=4, side_count=count, side_opt=opt)
+        r = run_lengths(await trace(dut, 12 * (max_delay + 1), lambda: pins_field(dut, 4, 1)))
+        r = r[1:-1]                                    # yarim ilk/son run'i at
+        assert r, f"count={count} opt={opt}: pin degismedi"
+        assert all(n == max_delay + 1 for _, n in r), f"count={count} opt={opt}: {r}"
+
+
+@cocotb.test()
+async def test_sideset_opt_enable(dut):
+    """side_opt=1: en=0 olan instruction side pinine dokunmaz, en=1 olan yazar."""
+    f = lambda s, en: side_field(1, 1, s, en=en)
+    prog = [with_side(SET_X(0), f(1, 1)),      # 0: pin = 1
+            with_side(SET_X(0), f(0, 0)),      # 1: en=0 -> pin 1 kalir
+            with_side(SET_X(0), f(0, 1)),      # 2: pin = 0
+            with_side(JMP(3), f(1, 0))]        # 3: en=0 -> pin 0 kalir (s=1 olsa da)
+    await setup(dut, prog, side_base=4, side_count=1, side_opt=1)
+    assert await trace(dut, 5, lambda: pins_field(dut, 4, 1)) == [1, 1, 0, 0, 0]
+
+
+@cocotb.test()
+async def test_sideset_pindir(dut):
+    """side_pindir=1: side bitleri pins'e degil pindirs'e yazilir (open drain).
+    Pin degeri 0 kalir, sadece output enable degisir."""
+    f = lambda s: side_field(1, 0, s)
+    prog = [with_side(SET_X(0), f(1)),         # 0: pindirs[8] = 1 (hatti cek)
+            with_side(SET_X(0), f(0)),         # 1: pindirs[8] = 0 (birak)
+            with_side(JMP(2), f(0))]
+    await setup(dut, prog, side_base=8, side_count=1, side_pindir=1)
+    oe, val = [], []
+    for _ in range(4):
+        await FallingEdge(dut.clk)
+        oe.append(oe_bit(dut, 8))
+        val.append(pins_field(dut, 8, 1))
+    assert oe == [1, 0, 0, 0], oe
+    assert val == [0, 0, 0, 0], val
+
+
+@cocotb.test()
+async def test_sideset_issue_time_on_stall(dut):
+    """Side-set ISSUE'da uygulanir, stall'u beklemez (I2C clock stretching).
+    'wait 1 gpio 9 side 0': SCL (pin 9) once birakilir, sonra beklenir. Execute-time
+    olsaydi SCL, beklenen 1 seviyesi hic gelmeden cekili kalirdi (deadlock)."""
+    f = lambda s: side_field(1, 1, s)
+    prog = [with_side(SET_X(0), f(1)),                   # 0: SCL'yi cek
+            with_side(WAIT(1, 9, WAIT_GPIO), f(0)),      # 1: SCL'yi birak, SCL=1 bekle
+            SET_PINS(1),                                 # 2: gecti isareti (pin 0)
+            JMP(3)]
+    b = await setup(dut, prog, side_base=9, side_count=1, side_opt=1, side_pindir=1)
+    await FallingEdge(dut.clk)
+    assert oe_bit(dut, 9) == 1, "SET side 1 SCL'yi cekmedi"
+    for i in range(10):                                  # pin 9 low: WAIT stall
+        await FallingEdge(dut.clk)
+        assert oe_bit(dut, 9) == 0, f"stall'in {i}. clock'unda SCL hala cekili (execute-time?)"
+        assert int(dut.pc_o.value) == 1 and pin_out(dut, 0) == 0, "WAIT stall etmedi"
+    b.set_pin(9, 1)                                      # slave SCL'yi birakti
+    await ClockCycles(dut.clk, 4, rising=False)
+    assert pin_out(dut, 0) == 1, "WAIT gecmedi"
+
+
+@cocotb.test()
+async def test_sideset_priority(dut):
+    """Ayni instruction ayni pine hem SET hem side ile yazarsa side-set kazanir
+    (pins ve pindirs icin ayri ayri)."""
+    f = lambda s: side_field(1, 0, s)
+    # pins: SET grubu = side pini = pin 0
+    prog = [with_side(SET_PINS(1), f(0)),      # SET 1, side 0 -> 0
+            with_side(SET_PINS(0), f(1)),      # SET 0, side 1 -> 1
+            with_side(JMP(2), f(1))]
+    await setup(dut, prog, side_base=0, side_count=1)
+    assert await trace(dut, 3, lambda: pin_out(dut, 0)) == [0, 1, 1]
+
+    # pindirs: SET pindirs ve side_pindir ayni pinde (pin 8)
+    prog = [with_side(SET_PINDIRS(1), f(0)),   # SET pindirs 1, side 0 -> 0
+            with_side(SET_PINDIRS(0), f(1)),   # SET pindirs 0, side 1 -> 1
+            with_side(JMP(2), f(1))]
+    await setup(dut, prog, set_base=8, side_base=8, side_count=1, side_pindir=1)
+    assert await trace(dut, 3, lambda: oe_bit(dut, 8)) == [0, 1, 1]
+
+
+@cocotb.test()
+async def test_sideset_reserved_and_no_wrap(dut):
+    """side_count=3 ve (side_opt=1, side_count=0) rezerve: side-set yok, delay 4 bit tam.
+    Side pinleri 15'in ustune tasmaz."""
+    for count, opt in ((3, 0), (3, 1), (0, 1)):
+        prog = [SET_PINS(1, d=15), SET_PINS(0, d=15)]
+        await setup(dut, prog, side_base=0, side_count=count, side_opt=opt,
+                    wrap_en=1, wrap_top=1, wrap_bottom=0)   # 2 instruction dongu
+        r = run_lengths(await trace(dut, 80, lambda: pin_out(dut, 0)))[1:-1]
+        assert r and all(n == 16 for _, n in r), f"count={count} opt={opt}: {r}"
+        assert int(dut.pins_mask.value) == 0x0001, hex(int(dut.pins_mask.value))
+
+    await setup(dut, [JMP(0)], side_base=15, side_count=2)
+    assert int(dut.pins_mask.value) == 0x8001, hex(int(dut.pins_mask.value))  # pin 16 yok
+
+
+@cocotb.test()
+async def test_release_on_disable(dut):
+    """release_on_disable=1: SM kapaliyken pins_oe = 0, pindirs korunur (acinca geri gelir).
+    release_on_disable=0: v1 davranisi, kapali SM pinlerini surmeye devam eder."""
+    prog = [SET_PINDIRS(1), JMP(1)]
+    for rod in (1, 0):
+        await setup(dut, prog, set_base=8, release_on_disable=rod)
+        await ClockCycles(dut.clk, 3, rising=False)
+        assert oe_bit(dut, 8) == 1
+        dut.en.value = 0
+        await Timer(1, unit="ns")
+        assert oe_bit(dut, 8) == (0 if rod else 1), f"rod={rod}: kapaliyken oe={oe_bit(dut, 8)}"
+        await ClockCycles(dut.clk, 3, rising=False)
+        assert oe_bit(dut, 8) == (0 if rod else 1)
+        dut.en.value = 1
+        await Timer(1, unit="ns")                      # henuz hic instruction calismadi
+        assert oe_bit(dut, 8) == 1, f"rod={rod}: pindirs korunmamis"

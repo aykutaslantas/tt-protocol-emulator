@@ -344,16 +344,16 @@ async def test_execctrl_readback(dut):
         assert cfg(dut, "cfg_execctrl", n) == vals[n]
         assert await reg_read(dut, 0x18 + n) == vals[n]
 
-    # Mask: sadece [12:0] saklanir
+    # Mask: sadece [21:0] saklanir
     await reg_write(dut, 0x18, 0xFFFFFFFF)
-    assert cfg(dut, "cfg_execctrl", 0) == 0x00001FFF
-    assert await reg_read(dut, 0x18) == 0x00001FFF
+    assert cfg(dut, "cfg_execctrl", 0) == 0x003FFFFF
+    assert await reg_read(dut, 0x18) == 0x003FFFFF
 
     # 0x1C..0x1F: tanimsiz, yazma etkisiz, okuma 0
     for a in (0x1C, 0x1F):
         await reg_write(dut, a, 0xFFFFFFFF)
         assert await reg_read(dut, a) == 0
-    assert [cfg(dut, "cfg_execctrl", n) for n in range(NSM)] == [0x1FFF] + vals[1:]
+    assert [cfg(dut, "cfg_execctrl", n) for n in range(NSM)] == [0x3FFFFF] + vals[1:]
 
     # CLKDIV/PINCTRL hic degismedi
     for a in range(0x10, 0x18):

@@ -24,7 +24,9 @@
  *                        (yazma, W1C: [11:8] ve [23:20]'de 1 olan bitlerin overflow'u temizlenir)
  *   0x10+2n  SMn_CLKDIV
  *   0x11+2n  SMn_PINCTRL
- *   0x18+n   SMn_EXECCTRL [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en
+ *   0x18+n   SMn_EXECCTRL [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en,
+ *                        [16:13] side_base, [18:17] side_count, [19] side_pindir,
+ *                        [20] side_opt, [21] release_on_disable
  *                        (diger bitler rezerve: yazma etkisiz, okuma 0. Reset 0 = v1 davranisi)
  *
  * SPDX-License-Identifier: Apache-2.0
@@ -72,9 +74,9 @@ module host_ctrl #(
     output wire [NSM*32-1:0] cfg_execctrl  // SM basina 32 bit port; sadece alt EXEC_W bit flop
 );
 
-  // EXECCTRL'de implemente edilen bit sayisi. Side-set gelince 22 olur.
+  // EXECCTRL'de implemente edilen bit sayisi: wrap [12:0] + side-set [21:13].
   // Sadece bu kadar flop vardir; portun ust bitleri sabit 0 (synthesis siler).
-  localparam integer EXEC_W = 13;
+  localparam integer EXEC_W = 22;
 
   // ---------------------------------------------------------------
   // 1. State'ler: "frame'in neresindeyim?"
