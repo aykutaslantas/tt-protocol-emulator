@@ -79,7 +79,11 @@ impedance.
 ### Host interface
 
 The host talks to the chip over SPI mode 0, MSB first: CS_n on `ui[4]`, SCK on `ui[5]`, MOSI
-on `ui[6]`, MISO on `uo[7]`. The system tests run it at 8 MHz. One frame is one CS_n-low
+on `ui[6]`, MISO on `uo[7]`. At 40 MHz, SCK may run at up to 10 MHz (clk/4) for frames that
+only write and 8 MHz (clk/5) for frames that read MISO. Until the pad delays of the real chip
+are measured, use 5 MHz (clk/8) as the default; the system tests use 8 MHz. The full timing
+rules, including reset, are in Section 3.7 of
+[docs/isa.md](https://github.com/aykutaslantas/tt-protocol-emulator/blob/main/docs/isa.md). One frame is one CS_n-low
 period, and its first byte is the command; raising CS_n ends the frame and resets the
 command decoder.
 
@@ -90,7 +94,7 @@ command decoder.
 | `0x03` REG_READ   | `03 reg xx xx xx xx` | Read a register; MISO returns `b3..b0` during the last 4 bytes |
 | `0x1n` TX_BYTES   | `1n d d d ...` | Each byte becomes one word in SM n's TX FIFO |
 | `0x2n` TX_WORDS   | `2n w3 w2 w1 w0 ...` | Every 4 bytes become one word in SM n's TX FIFO |
-| `0x3n` RX_READ    | `3n xx xx xx xx ...` | Read words from SM n's RX FIFO, MSB first; an empty FIFO returns 0 |
+| `0x3n` RX_READ    | `3n xx xx xx xx ...` | Read words from SM n's RX FIFO, MSB first, always 4 bytes per word; an empty FIFO returns 0 |
 
 For TX_BYTES, the byte is placed at the end of the word that the SM shifts out first: bits
 `[7:0]` when the SM shifts right (LSB first), bits `[31:24]` when it shifts left (MSB first).
