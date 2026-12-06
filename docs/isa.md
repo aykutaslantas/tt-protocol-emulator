@@ -1,13 +1,14 @@
-# Protocol Emulator: Instruction Set Architecture (ISA v1)
+# Protocol Emulator: Instruction Set Architecture (ISA v1 + wrap)
 
 This document specifies the programmable state machine (SM) of the Protocol Emulator: its
 programmer-visible state, timing, instruction encoding and behaviour. It is the reference
 against which the RTL, the assembler and the instruction set simulator are checked.
 
-The description matches the RTL at commit `aa67af0`. Each rule cites its source as
-`file:line` (for example `src/sm.v:266`). If the RTL and this document disagree, the
-disagreement is a bug in one of them and must be resolved explicitly, by changing either
-the RTL or this document.
+The description matches the RTL at commit `15e3efa`. That RTL implements ISA v1 and the
+first ISA v2 feature, program wrap (Section 3.8); the other planned v2 changes are listed in
+Section 11. Each rule cites its source as `file:line` (for example `src/sm.v:266`). If the
+RTL and this document disagree, the disagreement is a bug in one of them and must be
+resolved explicitly, by changing either the RTL or this document.
 
 **Conventions**
 
@@ -92,9 +93,9 @@ disabled.
 
 ### 2.2 Per-SM configuration
 
-Each SM is configured by two 32-bit host registers, CLKDIV and PINCTRL, and by its enable
-bit in CTRL. The fields are listed in Section 9. A program cannot read or change its own
-configuration.
+Each SM is configured by three 32-bit host registers, CLKDIV, PINCTRL and EXECCTRL, and by
+its enable bit in CTRL. The fields are listed in Section 9. A program cannot read or change
+its own configuration.
 
 | Field | Width | Meaning |
 |-------|-------|---------|
@@ -105,6 +106,7 @@ configuration.
 | `jmp_pin` | 4 | Physical pin tested by `JMP pin`. |
 | `out_shiftdir`, `in_shiftdir` | 1, 1 | Shift directions of OSR and ISR (Section 6). |
 | `start_addr` | 6 | Address the SM starts from when enabled. |
+| `wrap_en`, `wrap_top`, `wrap_bottom` | 1, 6, 6 | Program wrap (Section 3.8). |
 | `en` | 1 | Enable (CTRL register). |
 
 ### 2.3 Shared resources
@@ -169,11 +171,12 @@ Example: at 60 MHz, `clkdiv_int = 60`, `clkdiv_frac = 0` gives 1 tick per micros
 
 Each SM keeps a copy of the instruction at `pc` in an internal instruction register
 (`src/sm.v:118`). The copy is read from the instruction memory one clock ahead: on the
-clock on which an instruction executes, the SM computes the next `pc` (`pc + 1` or the jump
-target) and reads the word at that address together with updating `pc`
-(`src/sm.v:229-245`). While the SM is disabled, it reads the word at `start_addr` on every
-clock. The instruction register is not visible to programs, and this read-ahead does not
-change any timing: the instruction at the updated `pc` is ready on the next tick.
+clock on which an instruction executes, the SM computes the next `pc` (the jump target,
+`wrap_bottom` at the wrap point of Section 3.8, or `pc + 1`) and reads the word at that
+address together with updating `pc` (`src/sm.v:229-245`). While the SM is disabled, it
+reads the word at `start_addr` on every clock. The instruction register is not visible to
+programs, and this read-ahead does not change any timing: the instruction at the updated
+`pc` is ready on the next tick.
 
 An instruction **executes** on a tick when all of the following hold (`src/sm.v:161`):
 
@@ -338,6 +341,30 @@ Notes:
   edges, so it is in the synchronizer output on at least one tick and a stalled `WAIT` sees
   it. A shorter pulse may be missed. With a fractional divider use `P = clkdiv_int + 1`.
 
+### 3.8 Program wrap
+
+Each SM has a wrap point, set in its EXECCTRL register (Section 9.6): `wrap_en`,
+`wrap_top` and `wrap_bottom`. When `wrap_en` is 1 and the instruction at `wrap_top`
+executes without a taken jump, the next `pc` is `wrap_bottom` instead of `pc + 1`
+(`src/sm.v:229-231`). A loop therefore needs no closing `jmp`, and the return costs no
+tick: a loop of `N` instructions without delay or stall takes `N` ticks per iteration.
+
+- **Jumps.** A taken `JMP` at `wrap_top` goes to its target. A `JMP` at `wrap_top` whose
+  condition is false continues at `wrap_bottom`; a `jmp x--` decrements `x` in both cases
+  (Section 5.1).
+- **Delay and stall.** The wrap point changes only the address of the next instruction. An
+  instruction at `wrap_top` stalls and delays as usual (Sections 3.3 and 3.4), and `pc`
+  changes to `wrap_bottom` when it executes, as it would for a taken jump.
+- **Addresses.** Any two addresses can be used. `wrap_bottom` may be greater than
+  `wrap_top`, and `wrap_top = wrap_bottom` gives a one-instruction loop. Instructions after
+  `wrap_top` are reached only by a jump.
+- **Disabled wrap.** With `wrap_en = 0`, the reset value, `pc` advances as in ISA v1 and
+  `wrap_top` and `wrap_bottom` have no effect.
+- **Instruction memory.** The read-ahead of Section 3.2 uses the same next address, so the
+  rules for writing the instruction memory apply unchanged.
+
+The rules are covered by the `test_wrap_*` tests in `test/sm/test_sm_isa1.py`.
+
 ---
 
 ## 4. Instruction format
@@ -402,8 +429,9 @@ word    = 0x7 << 12 | 0xA << 8 | 0x27 = 0x7A27
 Each instruction is described by its encoding, its assembly syntax, its operation and its
 stall condition. Operations are written in pseudocode; all assignments of one instruction
 take effect together at the end of the executing tick (Section 3.2). Unless stated
-otherwise, an instruction sets `pc = pc + 1` (modulo 64) and loads the delay counter with
-its delay field (`src/sm.v:230-231`, `src/sm.v:266`).
+otherwise, an instruction sets `pc = pc + 1` (modulo 64), or `pc = wrap_bottom` at the wrap
+point (Section 3.8), and loads the delay counter with its delay field (`src/sm.v:230-231`,
+`src/sm.v:266`).
 
 Notation: `n` is the bit count of `IN`/`OUT` after mapping 0 to 32. `mask(n)` is a 32-bit
 value with the low `n` bits set. `pins_in` is the synchronized 16-bit input vector.
@@ -424,7 +452,7 @@ JMP   0x0 | delay | cond[7:6] | addr[5:0]
 Operation:
 
 ```
-if taken: pc = addr  else: pc = pc + 1
+if taken: pc = addr  else: pc = pc + 1   (wrap_bottom at the wrap point, Section 3.8)
 if cond == 01: x = x - 1           (32-bit, wraps from 0 to 0xFFFFFFFF)
 ```
 
@@ -780,7 +808,7 @@ unchanged.
 
 ### 9.1 Register map
 
-The host accesses these registers with REG_WRITE and REG_READ (`src/host_ctrl.v:16-21`):
+The host accesses these registers with REG_WRITE and REG_READ (`src/host_ctrl.v:16-24`):
 
 | Address | Name | Access | Content |
 |---------|------|--------|---------|
@@ -788,9 +816,11 @@ The host accesses these registers with REG_WRITE and REG_READ (`src/host_ctrl.v:
 | `0x01` | STATUS | R, W1C | FIFO flags (Section 9.2) |
 | `0x10 + 2n` | SMn_CLKDIV | R/W | Section 9.3 |
 | `0x11 + 2n` | SMn_PINCTRL | R/W | Section 9.4 |
+| `0x18 + n` | SMn_EXECCTRL | R/W | Section 9.6 |
 
-All registers reset to 0. A REG_WRITE takes effect atomically when its fourth data byte
-arrives (`src/host_ctrl.v:247-263`).
+All registers reset to 0, except STATUS: it shows the FIFO flags and reads `0x0000F0F0`
+after reset, because all FIFOs are empty. A REG_WRITE takes effect atomically when its
+fourth data byte arrives (`src/host_ctrl.v:247-263`).
 
 ### 9.2 STATUS
 
@@ -839,20 +869,36 @@ Source: `src/core.v:141-151`.
 ### 9.5 Changing configuration
 
 Configuration fields are used directly by the SM, so a change takes effect on the next
-clock, even while the SM runs. `start_addr` is used only while the SM is disabled
-(Section 3.6). To keep behaviour predictable, change CLKDIV and PINCTRL only while the SM
-is disabled. The effect of IMEM_WRITE on running SMs is given in Section 3.2.
+clock, even while the SM runs. `start_addr` is used only while the SM is disabled (Section
+3.6). To keep behaviour predictable, change CLKDIV and PINCTRL only while the SM is
+disabled. Write EXECCTRL only while the SM is disabled; the effect of writing it while the
+SM runs is undefined. The effect of IMEM_WRITE on running SMs is given in Section 3.2.
 
 Typical bring-up sequence:
 
 1. Reset the chip.
 2. Load the program with IMEM_WRITE.
-3. Write SMn_CLKDIV and SMn_PINCTRL while the SM is disabled.
+3. Write SMn_CLKDIV, SMn_PINCTRL and, if the program uses wrap, SMn_EXECCTRL while the SM
+   is disabled.
 4. Set the SM's bit in CTRL.
 5. Exchange data with TX_BYTES / TX_WORDS and RX_READ; poll STATUS for flow control.
 
 Several SMs can be started in the same clock by setting their CTRL bits in one write; they
 then run in lockstep if their clock dividers are equal.
+
+### 9.6 SMn_EXECCTRL
+
+Address `0x18 + n` (`src/host_ctrl.v:133-135`).
+
+| Bits | Field | Meaning |
+|------|-------|---------|
+| `[5:0]`   | `wrap_bottom` | Address the SM continues from after `wrap_top` (Section 3.8) |
+| `[11:6]`  | `wrap_top`    | Address of the last instruction of the wrapped loop |
+| `[12]`    | `wrap_en`     | 1: wrap enabled; 0: ISA v1 behaviour |
+| `[31:13]` | reserved      | Writes are ignored, reads return 0 |
+
+Only bits `[12:0]` are stored (`src/host_ctrl.v:73`, `src/host_ctrl.v:262`); a read returns
+them with the reserved bits as 0 (`src/host_ctrl.v:148`). Source: `src/core.v:152-154`.
 
 ---
 
@@ -921,7 +967,7 @@ bit is sampled in its middle, 8 ticks after its start.
 - **Back-to-back frames.** A frame lasts 10 bits. The program checks the stop bit at 9.375
   bits and is waiting for the next start bit at 9.5 bits, half a bit before the next frame
   can begin. Addresses 10-12 repeat addresses 0-2 instead of jumping back to 0, which saves
-  the tick of a `jmp`.
+  the tick of a `jmp`. With wrap the copy is not needed (Section 10.5).
 - **Why bit 7 is outside the loop.** Sampling bit 7 with its own instruction lets its delay
   (13 instead of 14) move the stop-bit check slightly earlier, which provides the margin
   above.
@@ -936,13 +982,35 @@ bit is sampled in its middle, 8 ticks after its start.
   correctly with the transmitter up to 5 % fast and 4 % slow. The regression test
   `test_uart_rx_back_to_back` (`test/sm/test_sm_isa1.py`) covers 3 % in both directions.
 
+### 10.5 The same receiver with wrap
+
+With wrap (Section 3.8) the copy at addresses 10-12 is not needed. The program is
+addresses 0-9 of Section 10.2, 10 words instead of 13, with the configuration of
+Section 10.1 and
+
+| Setting | Value |
+|---------|-------|
+| EXECCTRL | `wrap_bottom = 0`, `wrap_top = 9`, `wrap_en = 1` |
+
+After `push noblock` at address 9 the SM continues at address 0 with no tick in between, on
+the same tick on which address 10 executes in Section 10.2. The timing and the clock
+tolerance are therefore unchanged. The framing-error path (addresses 7-8) leaves through
+`jmp 0` and never reaches the wrap point.
+
+The test `test_uart_rx_v2` (`test/sm/test_sm_isa1.py`) receives back-to-back frames with
+the transmitter 4.5 % and 3 % fast, exact, and 3 % and 3.5 % slow, and checks the
+framing-error path.
+
 ---
 
 ## 11. Planned changes (ISA v2)
 
-The following changes are planned for the next revision of the ISA. Until they are
-implemented, the RTL, the tools and all programs follow ISA v1 as specified in this
-document.
+Program wrap (Section 3.8) is the first ISA v2 change, and the RTL implements it. The tools
+do not support it yet: the assembler has no wrap directives, so the host computes EXECCTRL
+itself, and the instruction set simulator does not model wrap.
+
+The following changes are still planned. Until they are implemented, the RTL, the tools and
+all programs follow this document.
 
 | Area | ISA v1 behaviour | Planned for ISA v2 |
 |------|------------------|--------------------|
