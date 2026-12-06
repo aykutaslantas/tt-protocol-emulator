@@ -79,7 +79,11 @@ impedance.
 ### Host interface
 
 The host talks to the chip over SPI mode 0, MSB first: CS_n on `ui[4]`, SCK on `ui[5]`, MOSI
-on `ui[6]`, MISO on `uo[7]`. The system tests run it at 8 MHz. One frame is one CS_n-low
+on `ui[6]`, MISO on `uo[7]`. At 40 MHz, SCK may run at up to 10 MHz (clk/4) for frames that
+only write and 8 MHz (clk/5) for frames that read MISO. Until the pad delays of the real chip
+are measured, use 5 MHz (clk/8) as the default; the system tests use 8 MHz. The full timing
+rules, including reset, are in Section 3.7 of
+[docs/isa.md](https://github.com/aykutaslantas/tt-protocol-emulator/blob/main/docs/isa.md). One frame is one CS_n-low
 period, and its first byte is the command; raising CS_n ends the frame and resets the
 command decoder.
 

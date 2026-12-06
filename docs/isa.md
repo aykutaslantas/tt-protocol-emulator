@@ -341,6 +341,45 @@ Notes:
   edges, so it is in the synchronizer output on at least one tick and a stalled `WAIT` sees
   it. A shorter pulse may be missed. With a fractional divider use `P = clkdiv_int + 1`.
 
+#### Host SPI interface
+
+The host SPI pins (CS_n, SCK, MOSI) are sampled by the system clock through their own
+two-flip-flop synchronizers (`src/spi_slave.v:41-50`); SCK edges are detected one stage later
+(`src/spi_slave.v:53`). All SPI timing is therefore counted in system clocks. The host must
+meet these rules (mode 0, `clk` = system clock):
+
+| Rule | Minimum | At 40 MHz | Reason |
+|------|---------|-----------|--------|
+| SCK high time, SCK low time | 2 clocks each (SCK <= clk/4) | 50 ns (10 MHz) | Each level must be sampled at least once (`src/spi_slave.v:47`) |
+| SCK period, frames that read MISO (REG_READ, RX_READ) | 5 clocks plus the MISO path delay (SCK <= clk/5) | 125 ns (8 MHz) | See below |
+| CS_n low to the first SCK rising edge | 1 clock | 25 ns | CS_n and SCK pass synchronizers of the same depth (`src/spi_slave.v:53-54`) |
+| Last SCK edge to CS_n high | none | none | A last byte that completes in the clock in which CS_n rises is still processed (`src/host_ctrl.v:208`, `src/host_ctrl.v:292`) |
+| CS_n high between frames | 2 clocks | 50 ns | The decoder must see CS_n high for at least one clock to return to the command state (`src/host_ctrl.v:292`). Simulation passes with 1 clock but does not model metastability; 2 clocks keep a margin. |
+
+**MISO.** MISO is valid at most 3 clocks after the last SCK rising edge inside a byte, and at
+most 4 clocks after it at a byte boundary: the chip shifts MISO on the synchronized SCK edge, and
+the first bit of the next byte is loaded one clock after the received byte is decoded
+(`src/spi_slave.v:79-80`). The host samples MISO on the next rising edge, so the SCK period must
+be longer than 4 clocks plus the delay from the chip's MISO flip-flop to the host's input (output
+pad, board, host setup time). At SCK = clk/5 this leaves one clock, 25 ns at 40 MHz; full-chip
+simulation reads registers correctly at clk/5 with a 10 ns MISO delay and fails at clk/4. Frames
+that only write (IMEM_WRITE, REG_WRITE, TX_BYTES, TX_WORDS) ignore MISO and may use SCK = clk/4.
+
+**Recommended host speed.** The pad and board delays of the real chip are not known yet, so host
+firmware should default to SCK <= clk/8 (5 MHz at 40 MHz) for all frames. A host that uses a
+single speed for every frame can simply run at 5 MHz.
+
+#### Reset
+
+`rst_n` passes a two-flip-flop synchronizer (`src/project.v:38-43`), and every reset in the
+chip is synchronous, so the clock must run while `rst_n` is low.
+
+- Hold `rst_n` low for at least **3 clocks** (75 ns at 40 MHz).
+- The `uio` output enables are switched off as soon as `rst_n` goes low, without waiting for
+  a clock edge (`src/project.v:179`).
+- The chip leaves reset on the third rising edge after `rst_n` goes high. Start the first SPI
+  frame (CS_n low) at least 3 clocks after `rst_n` rises.
+
 ### 3.8 Program wrap
 
 Each SM has a wrap point, set in its EXECCTRL register (Section 9.6): `wrap_en`,
