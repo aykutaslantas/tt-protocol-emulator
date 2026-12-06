@@ -43,8 +43,10 @@ async def reset(dut):
     await FallingEdge(dut.clk)
 
 
-async def setup(dut):
-    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+async def setup(dut, period=10, unit="ns"):
+    """Clock'u baslat, butun girisleri sifirla, reset at. Butun core testleri bunu kullanir:
+    DUT'a yeni bir giris eklenince tek yer guncellenir."""
+    cocotb.start_soon(Clock(dut.clk, period, unit=unit).start())
     dut.imem_we.value = 0
     dut.imem_waddr.value = 0
     dut.imem_wdata.value = 0

@@ -1,0 +1,33 @@
+; ws2812.haay - WS2812 LED chain driver: 800 kHz, 24 bits per LED (GRB), MSB first
+;
+; Configuration (PINCTRL):
+;   OUT group = SET group = DATA pin  (out_count = 1, set_count = 1)
+;   out_shiftdir = 1                  (MSB first)
+; CLKDIV 5 at 60 MHz -> one tick = 83.3 ns, 15 ticks per bit = 1.25 us:
+;   bit 0: high  5 ticks (417 ns), low 10 ticks (833 ns)
+;   bit 1: high 10 ticks (833 ns), low  5 ticks (417 ns)
+; Host: TX_WORDS, one word per LED: [31:24] green, [23:16] red, [15:8] blue, [7:0] unused.
+; The words of one update must arrive without a gap (the TX FIFO holds 4 words, one LED
+; takes 30 us). When the FIFO runs empty the line stays low; after 50 us the LEDs latch
+; the colours they received.
+;
+; Every bit has three phases of 5 ticks: high, data, low. The work between two LEDs
+; (pull and loop counter) runs inside the low phase of the last bit, so the bit timing
+; is the same across LED boundaries.
+
+        set pins, 0             ; idle line is low
+        set pindirs, 1
+        set x, 22               ; bits 23..1 in the loop, bit 0 after it
+        pull block              ; first LED
+bitloop:
+        set pins, 1 [4]         ; high phase
+        out pins, 1 [4]         ; data phase: stays high for 1, low for 0
+        set pins, 0 [2]         ; low phase: 3 ticks ...
+        jmp x--, bitloop [1]    ;            ... + 2
+; bit 0 of the LED
+        set pins, 1 [4]         ; high phase
+        out pins, 1 [4]         ; data phase
+        set pins, 0 [1]         ; low phase: 2 ticks ...
+        set x, 22               ;            + 1
+        pull block              ;            + 1 (waits here while the FIFO is empty)
+        jmp bitloop             ;            + 1
