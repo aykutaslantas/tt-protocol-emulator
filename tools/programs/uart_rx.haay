@@ -5,7 +5,7 @@
 ;   jmp_pin  = RX pin      (stop bit check)
 ;   in_shiftdir = 0        (shift right: the byte ends up in ISR[31:24])
 ;   OUT and SET groups unused (out_count = 0, set_count = 0)
-; CLKDIV: clk / (16 * baud). Example: 115200 baud at 60 MHz -> 32 + 141/256.
+; CLKDIV: clk / (16 * baud). Example: 115200 baud at 40 MHz -> 21 + 180/256.
 ; Host: RX_READ, one word per byte; byte = word >> 24.
 ; If the stop bit is 0 (framing error), the byte is dropped and the program
 ; waits for the line to return to idle.

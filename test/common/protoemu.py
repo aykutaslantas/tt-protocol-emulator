@@ -299,7 +299,7 @@ def spi_xfer(data):
 # BYTE: 9 bit (8 data + ACK) gonderilir ve ayni anda SDA okunur; okunan 9 bit
 # (in_shiftdir = 1) RX FIFO'ya push edilir: [8:1] data, [0] ACK (0 = ACK).
 # Zamanlama: bit basina 10 tick (SCL 5 tick dusuk, 5 tick yuksek).
-#   100 kHz @ 60 MHz -> clkdiv = 60. Clock stretching: SCL birakildiktan sonra WAIT.
+#   100 kHz @ 40 MHz -> clkdiv = 40. Clock stretching: SCL birakildiktan sonra WAIT.
 
 _I2C_ALWAYS, _I2C_XDEC, _I2C_XZERO = 0b00, 0b01, 0b10
 _I2C_DST_X, _I2C_DST_PINDIRS = 0b001, 0b100

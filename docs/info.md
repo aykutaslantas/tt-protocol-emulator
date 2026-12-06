@@ -36,8 +36,8 @@ Key properties:
   0-15 ticks, and waits only on explicit conditions (a pin level or a FIFO). The same
   program with the same inputs produces the same waveform, tick for tick.
 - **Fractional clock divider.** Each SM advances on its own tick, `clkdiv_int +
-  clkdiv_frac/256` clocks long (60 MHz system clock). For example, 115200 baud is reached
-  with an average error of 0.005 %.
+  clkdiv_frac/256` clocks long (40 MHz system clock). For example, 115200 baud is reached
+  with an average error of 0.001 %.
 - **Relocatable programs.** Programs address pins relative to base pins set in a
   configuration register, so the same machine code runs on any SM and any pins.
 
@@ -129,7 +129,7 @@ frames:
 | Step | Frame (hex) | Meaning |
 |------|-------------|---------|
 | Program  | `01 00 70 01 40 40 76 00 70 27 36 01 00 44 77 01 00 01 70 01 70 81 00 00` | 11 instructions from address 0 |
-| CLKDIV   | `02 10 00 41 1A 00` | SM 0 tick = 65 + 26/256 clocks = 8 ticks per bit |
+| CLKDIV   | `02 10 00 2B 67 00` | SM 0 tick = 43 + 103/256 clocks = 8 ticks per bit |
 | PINCTRL  | `02 11 00 10 20 10` | OUT and SET group = pin 0, start address 8 |
 | Enable   | `02 00 00 00 00 01` | Start SM 0 |
 | Send     | `10 48 69` | Transmit "Hi" |

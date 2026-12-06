@@ -4,7 +4,7 @@ WS2812 testleri (pytest): python -m pytest tools/tests
 
   1. Model (test/common/models/ws2812.py): dogru dalgayi cozer, her zamanlama
      ihlalini yakalar. Model RTL testlerinde de kullanilacagi icin once kendisi test edilir.
-  2. Program (tools/programs/ws2812.haay) ISS'te, cip seviyesinde (60 MHz, CLKDIV 5):
+  2. Program (tools/programs/ws2812.haay) ISS'te, cip seviyesinde (40 MHz, CLKDIV 3):
      renkler, bit zamanlamasi, LED sinirlari, FIFO bosalinca latch.
 """
 
@@ -21,7 +21,7 @@ import asm                                   # noqa: E402
 from iss import Sm                           # noqa: E402
 from models.ws2812 import Ws2812Chain        # noqa: E402
 
-CLK_NS = 1000 / 60                           # 60 MHz
+CLK_NS = 1000 / 40                           # 40 MHz
 
 
 # ======================================================================
@@ -103,7 +103,7 @@ PROG = asm.assemble_file(ROOT / "tools" / "programs" / "ws2812.haay")
 DATA_PIN = 5
 
 
-def run_program(pixels, gap_after=None, gap_clocks=12_000, clkdiv=5, cycles=None):
+def run_program(pixels, gap_after=None, gap_clocks=8000, clkdiv=3, cycles=None):
     """Programi ISS'te kosturur, DATA_PIN'i modele verir. gap_after: bu kadar piksel
     FIFO'ya yazildiktan sonra host gap_clocks boyunca yazmaz (FIFO'daki pikseller
     gonderilir, sonra hat dusuk kalir), sonra devam eder."""
@@ -144,18 +144,18 @@ def test_program_colours():
 
 
 def test_program_exact_bit_timing():
-    """ws2812.haay: 0 biti 25 clock (417 ns) yuksek, 1 biti 50 (833 ns); her bit 75 clock
-    (1.25 us), LED sinirlarinda da."""
+    """ws2812.haay: 0 biti 15 clock (375 ns) yuksek, 1 biti 30 (750 ns); her bit 45 clock
+    (1.125 us), LED sinirlarinda da."""
     _, line = run_program([0xA5F00F, 0x5A0FF0, 0x00FF00])
     rises = [i for i in range(1, len(line)) if line[i] and not line[i - 1]]
     falls = [i for i in range(1, len(line)) if line[i - 1] and not line[i]]
     assert len(rises) == 72
-    assert {f - r for r, f in zip(rises, falls)} == {25, 50}
-    assert {b - a for a, b in zip(rises, rises[1:])} == {75}
+    assert {f - r for r, f in zip(rises, falls)} == {15, 30}
+    assert {b - a for a, b in zip(rises, rises[1:])} == {45}
 
 
 def test_program_latch_when_fifo_runs_empty():
-    """Host 200 us beklerse: FIFO'daki 2 LED gider (60 us), hat > 50 us dusuk kalir,
+    """Host 200 us beklerse: FIFO'daki 2 LED gider (54 us), hat > 50 us dusuk kalir,
     LED'ler ilk grubu latch eder, sonra ikinci grup gelir."""
     chain, _ = run_program([0x111111, 0x222222, 0x333333, 0x444444], gap_after=2)
     assert chain.errors == []
@@ -163,9 +163,9 @@ def test_program_latch_when_fifo_runs_empty():
 
 
 def test_host_underrun_is_detected():
-    """Host 100 us beklerse hat sadece ~40 us dusuk kalir: reset degil, bit de degil.
+    """Host 90 us beklerse hat sadece ~37 us dusuk kalir: reset degil, bit de degil.
     Gercek LED'lerde bozuk goruntu; model bunu zamanlama hatasi olarak raporlar."""
-    chain, _ = run_program([0x111111, 0x222222, 0x333333], gap_after=2, gap_clocks=6000)
+    chain, _ = run_program([0x111111, 0x222222, 0x333333], gap_after=2, gap_clocks=3600)
     assert len(chain.errors) == 1 and "low time" in chain.errors[0][1]
 
 
@@ -175,7 +175,7 @@ def test_program_idle_line_low():
     assert not any(line) and chain.frames == [] and chain.errors == []
 
 
-@pytest.mark.parametrize("clkdiv", [4, 6])
+@pytest.mark.parametrize("clkdiv", [2, 4])
 def test_wrong_clkdiv_is_detected(clkdiv):
     """Model, yanlis CLKDIV ile uretilen dalgayi zamanlama hatasi olarak raporlar."""
     chain, _ = run_program([0xA5F00F], clkdiv=clkdiv)

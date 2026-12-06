@@ -14,7 +14,7 @@ resolved explicitly, by changing either the RTL or this document.
 
 - Bit ranges are written `[msb:lsb]`; bit 0 is the least significant bit.
 - Numbers prefixed with `0x` are hexadecimal, `0b` binary.
-- *Clock* is the chip clock (`clk`, nominally 60 MHz). *Tick* is the SM time step
+- *Clock* is the chip clock (`clk`, nominally 40 MHz, 60 MHz typical). *Tick* is the SM time step
   produced by the SM's clock divider (Section 3.1).
 - *Relative pin* is a pin number as seen by a program; *physical pin* is the SM pin index
   0..15 after PINCTRL mapping (Section 8).
@@ -165,7 +165,7 @@ While the SM is disabled, or during reset, the divider is held in its initial st
 (`src/sm.v:101-104`). After the SM is enabled, the first tick occurs in the
 `clkdiv_int`-th clock (the first clock for `clkdiv_int` = 0 or 1).
 
-Example: at 60 MHz, `clkdiv_int = 60`, `clkdiv_frac = 0` gives 1 tick per microsecond.
+Example: at 40 MHz, `clkdiv_int = 40`, `clkdiv_frac = 0` gives 1 tick per microsecond.
 
 ### 3.2 Instruction execution
 
@@ -320,13 +320,13 @@ on edge `k = P + 3 + w + D * P`. The two forms are related by `t_react = (k - 1)
 With `D = 0` the output pad changes on edge `P + 4` to `2P + 3`, and the reaction time is
 more than `P + 3` clocks and at most `2P + 3` clocks. The lower bound `P + 3` itself is
 never reached, because `a > 0`. With a fractional divider (Section 3.1) use
-`P = clkdiv_int + 1` for the upper bound. At 60 MHz:
+`P = clkdiv_int + 1` for the upper bound. At 40 MHz:
 
-| `clkdiv_int` (`P`) | Output changes on edge | Reaction time, clocks | Reaction time at 60 MHz |
+| `clkdiv_int` (`P`) | Output changes on edge | Reaction time, clocks | Reaction time at 40 MHz |
 |--------------------|------------------------|-----------------------|-------------------------|
-| 0 or 1 (1) | `e5` | more than 4, at most 5 | more than 66.7, at most 83.3 ns |
-| 4 | `e8` to `e11` | more than 7, at most 11 | more than 116.7, at most 183.3 ns |
-| 7 | `e11` to `e17` | more than 10, at most 17 | more than 166.7, at most 283.3 ns |
+| 0 or 1 (1) | `e5` | more than 4, at most 5 | more than 100, at most 125 ns |
+| 4 | `e8` to `e11` | more than 7, at most 11 | more than 175, at most 275 ns |
+| 7 | `e11` to `e17` | more than 10, at most 17 | more than 250, at most 425 ns |
 
 The edge counts are what a simulation measures; they match the full-chip RTL simulation and
 the ISS (`tools/tests/test_iss.py`).
@@ -913,7 +913,7 @@ them.
 
 | Setting | Value | Reason |
 |---------|-------|--------|
-| CLKDIV | `clk / (16 x baud)` | 16 ticks per bit. For 115200 baud at 60 MHz: 32.5521, so `clkdiv_int = 32`, `clkdiv_frac = 141` (32.5508, error +0.004 %). |
+| CLKDIV | `clk / (16 x baud)` | 16 ticks per bit. For 115200 baud at 40 MHz: 21.7014, so `clkdiv_int = 21`, `clkdiv_frac = 180` (21.7031, error -0.008 %). |
 | `in_base` | RX pin | `in pins, 1` and `wait ... pin 0` read the RX line. |
 | `jmp_pin` | RX pin | `jmp pin` tests the stop bit. |
 | `in_shiftdir` | 0 | Data arrives LSB first; the byte ends up in `isr[31:24]` (Section 6.2). |

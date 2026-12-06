@@ -7,7 +7,7 @@
 ;   CS must be on a uio pin (8..15) with an external pull-up: a uo_out pin outputs
 ;   0 while it is not driven, so CS would look active until the program starts.
 ; Mode 0: SCK idles low; MOSI changes while SCK is low, MISO is read while SCK is high.
-; CLKDIV 1 -> SCK = 60 MHz / 6 = 10 MHz.
+; CLKDIV 1 -> SCK = 40 MHz / 6 = 6.67 MHz.
 ;
 ; Host (TX_WORDS, MSB first):
 ;   first word "init": [31] = 1 enables the MOSI output (the OUT group has no other way)
