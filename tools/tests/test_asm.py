@@ -70,9 +70,10 @@ def test_uart_tx_relocated_entry():
 
 
 def test_all_programs_fit_together():
-    """Dort program imem'e ard arda yerlesince kac kelime tutuyor (bilgi amacli)."""
+    """Ornek programlarin boyutlari (docs/assembler.md tablosuyla ayni)."""
     sizes = {p.stem: len(asm.assemble_file(p)) for p in sorted(PROGRAMS.glob("*.haay"))}
-    assert sizes == {"i2c_master": 26, "spi_master": 17, "uart_rx": 13, "uart_tx": 11}
+    assert sizes == {"i2c_master": 26, "spi_master": 17, "uart_rx": 13, "uart_tx": 11,
+                     "ws2812": 14}
 
 
 # ======================================================================
