@@ -182,3 +182,46 @@ python -m pytest tools/tests
 
 The tests were checked by mutation: each rule of the model was broken on purpose, one at
 a time, and the tests failed for every change that alters observable behaviour.
+
+## Lockstep with the RTL
+
+`test/lockstep/` runs the RTL core (`src/core.v`: four SMs, the shared instruction memory,
+the FIFOs and the registered pin outputs) and four instances of the model side by side.
+Both get the same program, configuration, input pins and host traffic, and after every
+clock edge the test compares, for each SM:
+
+- the decisions before the edge: tick, execute and stall;
+- the registers after the edge: `pc`, `x`, `osr`, `isr`, `pins`, `pindirs` and the delay
+  counter;
+- the FIFO levels and overflow flags, and the RX word the host reads;
+- the core's registered `pins_out` and `pins_driven`, against the outputs of the four
+  models merged by the rule of isa.md 8.4.
+
+The model runs with `input_latency=0`, because the core receives synchronized inputs (the
+synchronizer is in `src/project.v`), and with `output_latency=1`, which matches the core's
+output register.
+
+```
+cd test/lockstep && make                  # random seed, printed at the start
+LOCKSTEP_SEED=1234 make                   # repeat a run
+LOCKSTEP_RUNS=50 LOCKSTEP_CYCLES=10000 make
+```
+
+| Test | Stimulus |
+|------|----------|
+| `test_random_programs` | 64 random instruction words (one in ten fully random, so reserved opcodes, sources and destinations occur), random CLKDIV, PINCTRL and EXECCTRL per SM, SMs disabled and reconfigured at random times, and IMEM writes while the SMs run, aimed at each SM's `pc`, `pc + 1` and `wrap_bottom` |
+| `test_example_programs` | The programs in `tools/programs/`, several at a time at their own base addresses, with their entry points and EXECCTRL values |
+
+Both tests drive random input pins and switch the host traffic between phases: normal, no
+TX words (blocking PULL waits, non-blocking PULL takes `x`), no RX reads (blocking PUSH
+waits, non-blocking PUSH overflows) and flooding. Each test counts the situations that
+occurred and fails if a required one never did, so a change to the stimulus cannot quietly
+remove coverage. On a difference the test stops and prints the seed, the clock, the field,
+both values, the SM's configuration and the last 12 clocks with the instructions executed.
+
+The lockstep was checked against the RTL by mutation: 16 changes to `src/sm.v`,
+`src/fifo.v` and `src/core.v` (wrap, jump conditions, delay, shift directions, stalls,
+non-blocking PULL, pin groups, relative WAIT pins, the fractional divider, the instruction
+register, FIFO overflow and pin merging), each made in a copy of the RTL. Every one was
+reported. It also reports the version of the model before the instruction register was
+added, at the first IMEM write to an address an SM was waiting at.
