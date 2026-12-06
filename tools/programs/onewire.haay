@@ -1,0 +1,51 @@
+; onewire.haay - 1-Wire master, standard speed: reset/presence and byte transfer
+;
+; Configuration (PINCTRL):
+;   OUT group = SET group = in_base = DQ pin   (out_count = 1, set_count = 1)
+;   out_shiftdir = 0, in_shiftdir = 0          (LSB first, as on the wire)
+;   DQ must be on a uio pin (8..15) with an external pull-up (open drain: pindirs 1
+;   pulls the line low, pindirs 0 releases it; the pin value stays 0).
+; CLKDIV 40 at 40 MHz -> one tick = 1 us.
+;
+; Host command words (TX_WORDS), each answered by one RX word (push is blocking):
+;   [0] = 1: RESET. RX [31] = 0 if a device answered with a presence pulse.
+;   [0] = 0: BYTE.  [8:1] = inverted data, LSB first (1 = keep the line low = write 0).
+;            RX [31:24] = the 8 bits sampled on the line. To read a byte, send 0xFF
+;            (host word 0): the device pulls the line low for its 0 bits.
+;
+; Timing (us), every value with margin to the limits of the standard speed:
+;   reset: line low 498 (>= 480), presence sampled 70 after release (60..75),
+;          then 418 more (>= 480 from release in total)
+;   bit slot 69: line low 6 (write 1 / read: 1..15) or 65 (write 0: 60..120),
+;          sample at 15, recovery 4 (>= 1)
+
+top:
+        pull block              ; command word
+        out x, 1                ; [0]: 1 = RESET
+        jmp !x, byte
+; --- RESET and presence detect ---
+        set pindirs, 1          ; line low
+        set x, 30
+rlow:   jmp x--, rlow [15]      ; 31 x 16 = 496 us
+        set pindirs, 0 [4]      ; release (low for 498 us)
+        set x, 3
+rwait:  jmp x--, rwait [15]     ; 4 x 16 = 64 us
+        in pins, 1              ; 70 us after release: 0 = presence pulse
+        set x, 25
+rrec:   jmp x--, rrec [15]      ; 26 x 16 = 416 us: rest of the reset slot
+        push block
+        jmp top
+; --- BYTE: 8 slots, written and sampled at the same time ---
+byte:
+        set x, 7
+bit:
+        set pindirs, 1 [5]      ;  0: slot starts, line low for 6 us
+        out pindirs, 1 [8]      ;  6: release for a 1, keep low for a 0
+        in pins, 1 [14]         ; 15: sample the line
+        jmp hold1 [14]          ; 30: (delay only)
+hold1:  jmp hold2 [14]          ; 45: (delay only)
+hold2:  jmp hold3 [4]           ; 60: (delay only)
+hold3:  set pindirs, 0 [2]      ; 65: release, recovery 3 us ...
+        jmp x--, bit            ; 68: ... + 1
+        push block              ; byte -> RX FIFO ([31:24])
+        jmp top

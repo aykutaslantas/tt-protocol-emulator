@@ -149,6 +149,9 @@ python -m pytest tools/tests
   level: colours, exact bit timing across LED boundaries, latch when the host pauses, and
   detection of a host underrun. The RTL tests in `test/core/test_ws2812.py` use the same
   device model.
+- `test_onewire.py`: the same for the 1-Wire target model (presence, ROM and scratchpad
+  commands with CRC8, master timing checks) and `onewire.haay`. RTL tests:
+  `test/core/test_onewire.py`.
 
 The tests were checked by mutation: each rule of the model was broken on purpose, one at
 a time, and the tests failed for every change that alters observable behaviour.
