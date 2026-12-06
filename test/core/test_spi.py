@@ -157,7 +157,7 @@ async def test_spi_cs_framing(dut):
 
 @cocotb.test()
 async def test_spi_max_speed(dut):
-    """clkdiv = 1: bit basina 6 cycle (60 MHz'de 10 MHz SCK). Okuma dogru mu?"""
+    """clkdiv = 1: bit basina 6 cycle (40 MHz'de 6.67 MHz SCK). Okuma dogru mu?"""
     await setup(dut)
     slave = SPISlave()
     slave.mem[0x40:0x44] = bytes([0x12, 0x34, 0x56, 0x78])
@@ -187,5 +187,5 @@ async def test_spi_read_clkdiv8(dut):
 
 @cocotb.test()
 async def test_spi_read_clkdiv60(dut):
-    """Gercekci hiz: 60 MHz'de clkdiv 60 = 166 kHz SCK."""
+    """Gercekci hiz: 40 MHz'de clkdiv 60 = 111 kHz SCK."""
     await read_at_speed(dut, 60)

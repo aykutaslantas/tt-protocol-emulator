@@ -20,14 +20,14 @@ from protoemu import (JMP, SET_PINDIRS, UART_RX_PROG, pack_clkdiv, pack_pinctrl_
 from host import (ProtoEmuHost, REG_CTRL, REG_STATUS, REG_CLKDIV, REG_PINCTRL,
                   rx_empty, rx_overflow)
 
-CLK_HZ = 60_000_000
+CLK_HZ = 40_000_000
 BAUD = 115_200
 
-# UART programi bit basina 8 tick kullanir: tick = CLK / (8 * BAUD) = 65.104 cycle
+# UART programi bit basina 8 tick kullanir: tick = CLK / (8 * BAUD) = 43.403 cycle
 DIV = CLK_HZ / (8 * BAUD)
-DIV_INT = int(DIV)                         # 65
-DIV_FRAC = int((DIV - DIV_INT) * 256)      # 26  -> 65 + 26/256
-BIT_CYCLES = round(CLK_HZ / BAUD)          # 521
+DIV_INT = int(DIV)                         # 43
+DIV_FRAC = int((DIV - DIV_INT) * 256)      # 103 -> 43 + 103/256
+BIT_CYCLES = round(CLK_HZ / BAUD)          # 347
 
 # Reset'te 4 RX FIFO da bos: STATUS[15:12] = 1111
 RX_ALL_EMPTY = 0xF << 12
@@ -40,7 +40,7 @@ def pin(dut, n):
 
 async def start(dut):
     """Clock -> reset -> birak. Senkron reset oldugu icin clock once baslar."""
-    cocotb.start_soon(Clock(dut.clk, 16666, unit="ps").start())
+    cocotb.start_soon(Clock(dut.clk, 25000, unit="ps").start())
     host = ProtoEmuHost(dut)               # ui_in idle: CS=1
     dut.ena.value = 1
     dut.uio_in.value = 0
