@@ -23,6 +23,7 @@ command line also uses the assembler, `tools/asm.py`). It is tested with Python 
 | EXECCTRL fields and program wrap | 3.8, 9.6 |
 | Fractional clock divider | 3.1 |
 | Execution, delay, stall, enable and disable | 3.2 - 3.6 |
+| Instruction register (the SM's copy of the word at `pc`) and IMEM writes while the SM runs | 3.2 |
 | All instructions, including reserved opcodes, sources and destinations | 4, 5 |
 | Shift directions and a bit count of 0 | 6 |
 | TX and RX FIFOs, overflow flags | 7, 9.2 |
@@ -36,8 +37,8 @@ models them, see `tools/tests/test_iss_programs.py`).
 
 One call of `step()` is one rising clock edge.
 
-- Host calls made between two `step()` calls (`set_clkdiv`, `set_pinctrl`, `set_execctrl`, `enable`,
-  `tx_push`, `rx_pop`, `clear_tx_overflow`, `clear_rx_overflow`) act like a host register
+- Host calls made between two `step()` calls (`imem_write`, `set_clkdiv`, `set_pinctrl`,
+  `set_execctrl`, `enable`, `tx_push`, `rx_pop`, `clear_tx_overflow`, `clear_rx_overflow`) act like a host register
   written before the edge, or a request sampled at the edge: the SM uses the new value on
   the next `step()`.
 - The `pins` argument of `step()` is the value at the inputs at that edge.
@@ -99,6 +100,15 @@ guessing a behaviour.
 Executing an instruction memory address that was never written raises `IssError`: on
 the chip its content would be undefined.
 
+Like the chip, the model keeps a copy of the word at `pc` (isa.md 3.2). The copy is read
+when the SM moves to an address and on every clock while the SM is disabled, and it sees
+the memory as it was before the edge: a word written on the same clock is not in the copy.
+So a write to the address the SM is at, or to the address it moves to on that clock, takes
+effect only on the SM's next visit. `imem_write` updates `sm.imem` at once; only the copy
+follows the edge. If the copy was taken before the address was ever written (the SM was
+enabled on the clock right after the first load, which an SPI host cannot do), the model
+reads the memory when the instruction executes; on the chip the result would be undefined.
+
 ## Command line
 
 ```
@@ -147,7 +157,10 @@ python -m pytest tools/tests
   decoding, clock divider, delay and stall, every instruction and its corner cases, FIFO
   interactions, input and output latency, the reaction time and minimum pulse width of
   Section 3.7, and every rule of program wrap (Section 3.8: jumps, delay and stall at the
-  wrap point, `wrap_bottom` above `wrap_top`, one-instruction loops, EXECCTRL fields).
+  wrap point, `wrap_bottom` above `wrap_top`, one-instruction loops, EXECCTRL fields), and
+  IMEM writes while the SM runs (Section 3.2: the address the SM is at, the address it moves
+  to on the same clock or one clock later, an unreached address, `start_addr` while
+  disabled).
 - `test_iss_programs.py`: the programs in `tools/programs/` run on the model at chip
   level against device models written from the program headers: a UART receiver and
   transmitter (including back-to-back frames at -4.5 % and +3.5 % baud error and a framing
