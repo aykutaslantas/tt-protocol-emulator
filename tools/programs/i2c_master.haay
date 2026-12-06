@@ -7,7 +7,10 @@
 ;   SDA and SCL must be on uio pins (8..15) and need external pull-ups.
 ; Open drain: the pin values stay 0 and only pindirs drives the lines:
 ;   pindirs 1 = pull the line low, pindirs 0 = release it (the pull-up makes it 1).
-; CLKDIV 60 -> 100 kHz (10 ticks per bit: SCL 5 ticks low, 5 ticks high).
+; CLKDIV 40 at 40 MHz -> 100 kHz (10 ticks per bit: SCL 5 ticks low, 5 ticks high).
+; With CLKDIV 1 to 3 SCL stays high longer (8 clocks instead of 5 at CLKDIV 1): the WAIT
+; on the released SCL sees the line 3 clocks later (output register + input synchronizer,
+; isa.md 3.7). From CLKDIV 4 up this delay fits inside one tick.
 ;
 ; Host command words (TX_WORDS, MSB first):
 ;   [31:30] op: 00 BYTE, 10 START, 11 STOP

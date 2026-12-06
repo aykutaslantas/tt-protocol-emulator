@@ -157,10 +157,10 @@ def test_uart_tx_exact_waveform():
 
 
 def test_uart_tx_115200_fractional():
-    """uart_tx.haay: 115200 baud @ 60 MHz -> CLKDIV 65 + 26/256 (8 tick/bit)."""
+    """uart_tx.haay: 115200 baud @ 40 MHz -> CLKDIV 43 + 103/256 (8 tick/bit)."""
     data = [0x55, 0xC3]
-    samples = run_uart_tx(data, clkdiv(65, 26))
-    assert uart_decode(samples, 60e6 / 115200) == data
+    samples = run_uart_tx(data, clkdiv(43, 103))
+    assert uart_decode(samples, 40e6 / 115200) == data
 
 
 # ======================================================================
