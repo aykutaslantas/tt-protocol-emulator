@@ -9,6 +9,7 @@ Assembler testleri (pytest): python -m pytest tools/tests
   4. Round-trip: 65536 kelimenin hepsi icin assemble(disassemble(w)) == w.
   5. Hatalar: her hata turu dogru satiri ve dogru mesaji verir.
   6. Ciktilar: listing, hex, Python listesi, IMEM_WRITE frame'i, MicroPython modulu.
+  7. Wrap: .wrap_target / .wrap -> EXECCTRL (docs/isa.md bolum 3.8, 9.6).
 """
 
 import pathlib
@@ -73,7 +74,8 @@ def test_all_programs_fit_together():
     """Ornek programlarin boyutlari (docs/assembler.md tablosuyla ayni)."""
     sizes = {p.stem: len(asm.assemble_file(p)) for p in sorted(PROGRAMS.glob("*.haay"))}
     assert sizes == {"cec": 20, "i2c_master": 26, "onewire": 25, "spi_master": 17,
-                     "uart_rx": 13, "uart_tx": 11, "ws2812": 14}
+                     "uart_rx": 13, "uart_rx_wrap": 10, "uart_tx": 11, "uart_tx_wrap": 10,
+                     "ws2812": 14}
 
 
 # ======================================================================
@@ -221,6 +223,11 @@ def test_disassemble_text(word, text):
     ("jmp", 1, "usage: jmp"),
     (".define N", 1, "usage: .define"),
     ("\n".join(["set x, 0"] * 65), 65, "does not fit in instruction memory"),
+    (".wrap\nset x, 0", 1, ".wrap must follow an instruction"),
+    ("set x, 0\n.wrap_target", 2, ".wrap_target must be followed by an instruction"),
+    (".wrap_target\nset x, 0\n.wrap_target\nset x, 1", 3, ".wrap_target is already set on line 1"),
+    ("set x, 0\n.wrap\nset x, 1\n.wrap", 4, ".wrap is already set on line 2"),
+    ("set x, 0\n.wrap top", 2, "usage: .wrap (no operands)"),
 ])
 def test_errors(source, line, message):
     with pytest.raises(asm.AsmError) as e:
@@ -262,6 +269,16 @@ def test_module_output_is_importable():
     assert ns["WORDS"] == prog.words
     assert ns["BASE"] == 4
     assert ns["LABELS"] == {"top": 4, "bitloop": 7, "good": 13}
+    assert ns["EXECCTRL"] == 0                      # wrap yok
+
+
+def test_module_and_listing_with_wrap():
+    prog = asm.assemble_file(PROGRAMS / "uart_rx_wrap.haay", base=4)
+    ns = {}
+    exec(prog.to_module("uart_rx_wrap"), ns)
+    assert ns["EXECCTRL"] == prog.execctrl == pe.uart_rx_v2(4)[1]
+    assert prog.to_listing().splitlines()[-1] == \
+        f"; wrap: after 13 continue at 4, EXECCTRL = 0x{prog.execctrl:08X}"
 
 
 def test_cli_frame_matches_info_example(capsys):
@@ -285,3 +302,77 @@ def test_cli_disasm_round_trip(tmp_path, capsys):
     lines = capsys.readouterr().out.splitlines()
     source = "\n".join(line.split(None, 2)[2] for line in lines)
     assert words(source) == pe.SPI_PROG
+
+
+# ======================================================================
+# 7. Wrap (docs/isa.md bolum 3.8, 9.6)
+# ======================================================================
+def execctrl(bottom, top):
+    """Beklenen EXECCTRL, protoemu.py'deki elle yazilmis paketleyiciden."""
+    return pe.pack_execctrl(bottom, top)
+
+
+@pytest.mark.parametrize("base", [0, 5, 64 - 10])
+def test_uart_tx_wrap_matches_hand_encoding(base):
+    """uart_tx_wrap.haay = protoemu.uart_tx_v2_with_oe: kelimeler, giris adresi, EXECCTRL."""
+    prog = asm.assemble_file(PROGRAMS / "uart_tx_wrap.haay", base=base)
+    expected, start_addr, ctrl = pe.uart_tx_v2_with_oe(base)
+    assert prog.words == expected
+    assert prog.labels["entry"] == start_addr
+    assert prog.execctrl == ctrl
+    assert (prog.wrap_bottom, prog.wrap_top) == (base + 1, base + 6)
+
+
+@pytest.mark.parametrize("base", [0, 7, 64 - 10])
+def test_uart_rx_wrap_matches_hand_encoding(base):
+    prog = asm.assemble_file(PROGRAMS / "uart_rx_wrap.haay", base=base)
+    expected, ctrl = pe.uart_rx_v2(base)
+    assert prog.words == expected
+    assert prog.execctrl == ctrl
+
+
+def test_isa_wrap_example():
+    """docs/isa.md bolum 10.5: bolum 10.2'nin 0-9 adresleri + tablodaki EXECCTRL."""
+    text = (ROOT / "docs" / "isa.md").read_text(encoding="utf-8")
+    section = text.split("### 10.5", 1)[1].split("\n## ", 1)[0]
+    m = re.search(r"`wrap_bottom = (\d+)`, `wrap_top = (\d+)`, `wrap_en = 1`", section)
+    prog = asm.assemble_file(PROGRAMS / "uart_rx_wrap.haay")
+    assert (prog.wrap_bottom, prog.wrap_top) == (int(m.group(1)), int(m.group(2)))
+    assert prog.words == asm.assemble_file(PROGRAMS / "uart_rx.haay").words[:10]
+
+
+def test_no_wrap_is_execctrl_zero():
+    prog = asm.assemble("top: set x, 1\njmp top")
+    assert prog.execctrl == 0
+    assert prog.wrap_bottom is None and prog.wrap_top is None
+    assert "wrap" not in prog.to_listing()
+
+
+@pytest.mark.parametrize("source, bottom, top", [
+    ("set x, 0\n.wrap_target\nset x, 1\nset x, 2\n.wrap\nset x, 3", 1, 2),
+    ("set x, 0\nset x, 1\n.wrap\nset x, 2", 0, 1),            # .wrap_target yok: ilk instruction
+    ("set x, 0\n.wrap_target\nset x, 1\nset x, 2", 1, 2),     # .wrap yok: son instruction
+    (".wrap_target\nset x, 0\n.wrap", 0, 0),                   # tek instruction'lik dongu
+    ("set x, 0\n.wrap\n.wrap_target\nset x, 1", 1, 0),        # wrap_bottom > wrap_top olabilir
+    ("set x, 0\nloop: .wrap_target\nset x, 1\n.wrap", 1, 1),  # ayni satirda label
+    (".word 0x7001\n.wrap_target\n.word 0x7002\n.wrap", 1, 1),
+    ("; yorum\n.WRAP_TARGET ; yorum\nset x, 0\n.Wrap", 0, 0),  # buyuk/kucuk harf, yorum
+])
+def test_wrap_directives(source, bottom, top):
+    prog = asm.assemble(source)
+    assert (prog.wrap_bottom, prog.wrap_top) == (bottom, top)
+    assert prog.execctrl == execctrl(bottom, top)
+
+
+def test_wrap_follows_base():
+    prog = asm.assemble("set x, 0\n.wrap_target\nset x, 1\n.wrap\nset x, 2", base=40)
+    assert (prog.wrap_bottom, prog.wrap_top) == (41, 41)
+    assert prog.execctrl == execctrl(41, 41)
+
+
+def test_wrap_does_not_change_the_words():
+    """Direktifler kelime uretmez: ayni kaynak direktifsiz de ayni kelimeleri verir."""
+    with_wrap = asm.assemble_file(PROGRAMS / "uart_rx_wrap.haay")
+    plain = (PROGRAMS / "uart_rx_wrap.haay").read_text(encoding="utf-8")
+    plain = "\n".join(l for l in plain.splitlines() if not l.strip().startswith(".wrap"))
+    assert asm.assemble(plain).words == with_wrap.words

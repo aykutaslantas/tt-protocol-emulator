@@ -1044,9 +1044,10 @@ framing-error path.
 
 ## 11. Planned changes (ISA v2)
 
-Program wrap (Section 3.8) is the first ISA v2 change, and the RTL implements it. The tools
-do not support it yet: the assembler has no wrap directives, so the host computes EXECCTRL
-itself, and the instruction set simulator does not model wrap.
+Program wrap (Section 3.8) is the first ISA v2 change. The RTL and the tools implement it:
+the assembler's `.wrap_target` and `.wrap` directives give the EXECCTRL value
+([assembler.md](assembler.md)), and the instruction set simulator models wrap
+([iss.md](iss.md)).
 
 The following changes are still planned. Until they are implemented, the RTL, the tools and
 all programs follow this document.

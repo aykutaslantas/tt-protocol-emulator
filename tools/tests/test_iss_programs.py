@@ -50,6 +50,7 @@ class Board:
         self.sm.imem_write(0, prog.words)
         self.sm.set_clkdiv(clk)
         self.sm.set_pinctrl(pinctrl(**pinctrl_fields))
+        self.sm.set_execctrl(prog.execctrl)       # .wrap_target / .wrap (yoksa 0)
         self.ext = ext            # giris pad'lerine disaridan surulen degerler (0-3, 7)
         self.pull_low = 0         # uio hatlarini 0'a ceken cihazlar
         self.devices = []
@@ -126,8 +127,12 @@ def uart_decode(samples, bit):
         t = int(t + 9.5 * bit)
 
 
-def run_uart_tx(data, clk):
-    b = Board("uart_tx.haay", clk, dict(out_base=2, out_count=1, set_base=2, set_count=1),
+UART_TX_PROGRAMS = ["uart_tx.haay", "uart_tx_wrap.haay"]
+UART_RX_PROGRAMS = ["uart_rx.haay", "uart_rx_wrap.haay"]
+
+
+def run_uart_tx(data, clk, program="uart_tx.haay"):
+    b = Board(program, clk, dict(out_base=2, out_count=1, set_base=2, set_count=1),
               start_label="entry")
     rec = LineRecorder(2)
     b.devices += [TxFeeder(data), rec]
@@ -137,15 +142,17 @@ def run_uart_tx(data, clk):
     return rec.samples
 
 
-def test_uart_tx_bytes():
+@pytest.mark.parametrize("program", UART_TX_PROGRAMS)
+def test_uart_tx_bytes(program):
     data = [0x48, 0x69, 0x00, 0xFF, 0x55, 0xA3]
-    samples = run_uart_tx(data, clkdiv(1))
+    samples = run_uart_tx(data, clkdiv(1), program)
     assert uart_decode(samples, 8) == data
 
 
-def test_uart_tx_exact_waveform():
+@pytest.mark.parametrize("program", UART_TX_PROGRAMS)
+def test_uart_tx_exact_waveform(program):
     """uart_tx.haay: start 8 tick, her data biti 8 tick, stop en az 9 tick; bosta hat 1."""
-    samples = run_uart_tx([0x4B], clkdiv(1))
+    samples = run_uart_tx([0x4B], clkdiv(1), program)
     idle = samples.index(1)                              # program hatti surmeye basladi
     assert not any(samples[:idle])                       # oncesi: surulmeyen uo_out pini 0 (isa.md 8.1)
     t = samples.index(0, idle)
@@ -154,6 +161,32 @@ def test_uart_tx_exact_waveform():
     expected = [b for b in bits for _ in range(8)]
     assert samples[t:t + 72] == expected
     assert all(samples[t + 72:])                         # stop ve sonrasi 1
+
+
+def frame_starts(samples, bit):
+    """Start bitlerinin basladigi ornekler (uart_decode ile ayni tarama)."""
+    out, t = [], 0
+    while True:
+        try:
+            t = next(i for i in range(t, len(samples) - 1)
+                     if samples[i] == 1 and samples[i + 1] == 0) + 1
+        except StopIteration:
+            return out
+        out.append(t)
+        t = int(t + 9.5 * bit)
+
+
+def test_uart_tx_wrap_saves_one_tick_per_byte():
+    """uart_tx_wrap.haay: kapanistaki 'jmp loop' yok (isa.md 3.8). Arka arkaya byte'larda
+    iki frame arasi yuksek seviye stop + jmp + pull = 10 tick yerine stop + pull = 9 tick:
+    frame periyodu 82 yerine 81 tick, veri ayni."""
+    data = [0x48, 0x69, 0x00]
+    v1 = run_uart_tx(data, clkdiv(1), "uart_tx.haay")
+    v2 = run_uart_tx(data, clkdiv(1), "uart_tx_wrap.haay")
+    period = lambda s: {b - a for a, b in zip(frame_starts(s, 8), frame_starts(s, 8)[1:])}  # noqa: E731
+    assert period(v1) == {82}
+    assert period(v2) == {81}
+    assert uart_decode(v2, 8) == data
 
 
 def test_uart_tx_115200_fractional():
@@ -197,8 +230,8 @@ class RxDrain:
             self.words.append(w)
 
 
-def run_uart_rx(frames, bit):
-    b = Board("uart_rx.haay", clkdiv(1), dict(in_base=3, jmp_pin=3), ext=1 << 3)
+def run_uart_rx(frames, bit, program="uart_rx.haay"):
+    b = Board(program, clkdiv(1), dict(in_base=3, jmp_pin=3), ext=1 << 3)
     src, drain = UartSource(3, frames, bit), RxDrain()
     b.devices += [src, drain]
     for _ in range(len(src.wave)):
@@ -209,16 +242,19 @@ def run_uart_rx(frames, bit):
 DATA = [0x00, 0xFF, 0x55, 0xAA, 0x4B, 0x80, 0x01, 0xC3]
 
 
+@pytest.mark.parametrize("program", UART_RX_PROGRAMS)
 @pytest.mark.parametrize("bit", [16, 16 * 0.955, 16 * 1.035])
-def test_uart_rx_back_to_back(bit):
-    """uart_rx.haay / isa.md 10: bosluksuz arka arkaya frame'ler, nominal ve -4.5% / +3.5%."""
-    assert run_uart_rx([{"byte": d} for d in DATA], bit) == DATA
+def test_uart_rx_back_to_back(bit, program):
+    """uart_rx.haay / isa.md 10: bosluksuz arka arkaya frame'ler, nominal ve -4.5% / +3.5%.
+    uart_rx_wrap.haay ayni toleransla (isa.md 10.5: zamanlama degismez)."""
+    assert run_uart_rx([{"byte": d} for d in DATA], bit, program) == DATA
 
 
-def test_uart_rx_framing_error_dropped():
+@pytest.mark.parametrize("program", UART_RX_PROGRAMS)
+def test_uart_rx_framing_error_dropped(program):
     """uart_rx.haay: stop biti 0 ise byte atilir, program hat bosa donunce devam eder."""
     frames = [{"byte": 0x12}, {"byte": 0x00, "stop": 0}, {"byte": 0x34}]
-    b = Board("uart_rx.haay", clkdiv(1), dict(in_base=3, jmp_pin=3), ext=1 << 3)
+    b = Board(program, clkdiv(1), dict(in_base=3, jmp_pin=3), ext=1 << 3)
     src = UartSource(3, frames[:2], 16)
     src2 = UartSource(3, frames[2:], 16, idle=0)
     src.wave = src.wave[:-400] + [1] * 40 + src2.wave
