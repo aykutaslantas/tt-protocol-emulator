@@ -13,6 +13,10 @@
  *                     (commit point): frame bitince bakilan ama gonderilmeyen word kaybolmaz.
  *   diger           : frame'in geri kalani yok sayilir
  *
+ * Frame sonu: CS'in kalktigi (frame_active=0) cycle'da son byte'in rx_valid'i de
+ * gelebilir (host CS'i son SCK'dan hemen sonra kaldirirsa). Bu durumda once byte
+ * islenir, sonra state S_CMD'ye doner (FSM'de frame sonu blogu rx_valid'den sonra).
+ *
  * Register map:
  *   0x00     CTRL        [NSM-1:0] sm_en
  *   0x01     STATUS      [3:0] tx_full, [7:4] tx_empty, [11:8] tx_overflow,
@@ -201,11 +205,7 @@ module host_ctrl #(
       rx_pop       <= {NSM{1'b0}};
       rx_clear_ovf <= {NSM{1'b0}};
 
-      if (!frame_active) begin
-        // CS high: frame bitti, bir sonraki ilk byte yine komut
-        state <= S_CMD;
-        cnt   <= 2'd0;
-      end else if (rx_valid) begin
+      if (rx_valid) begin
         case (state)
           S_CMD: begin
             cnt    <= 2'd0;
@@ -283,6 +283,15 @@ module host_ctrl #(
 
           default: ;                           // S_RD_DATA, S_IGNORE
         endcase
+      end
+
+      // Frame sonu (CS high): bir sonraki ilk byte yine komut.
+      // Bu blok rx_valid'den SONRA olmali: CS, son byte'in rx_valid'i ile ayni cycle'da
+      // kalkabilir. O zaman once yukarida byte islenir (commit), sonra burada state
+      // sifirlanir (ayni register'a son nonblocking atama kazanir).
+      if (!frame_active) begin
+        state <= S_CMD;
+        cnt   <= 2'd0;
       end
     end
   end

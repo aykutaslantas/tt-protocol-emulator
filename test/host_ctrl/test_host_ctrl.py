@@ -63,22 +63,31 @@ async def setup(dut):
     return log
 
 
-async def frame(dut, data, between=None):
+async def frame(dut, data, between=None, cs_lag=None):
     """CS low -> byte'lar -> CS high.
     Her byte'in rx_valid cycle'inda tx_byte'i okur ve liste olarak dondurur.
     (spi_slave o degeri bir SONRAKI byte'ta MISO'dan gonderir.)
-    between(i): i. byte'tan sonra cagrilir (girisleri degistirmek icin)."""
+    between(i): i. byte'tan sonra cagrilir (girisleri degistirmek icin).
+    cs_lag: frame_active son byte'a gore ne zaman duser.
+      None: son byte'tan 3 cycle sonra (normal, eski davranis)
+      0:    son byte'in rx_valid cycle'inda (host CS'i cok erken kaldirdi)
+      1:    son byte'tan 1 cycle sonra"""
     dut.frame_active.value = 1
     await FallingEdge(dut.clk)
     await FallingEdge(dut.clk)
     sampled = []
     for i, b in enumerate(data):
+        last = (i == len(data) - 1)
         dut.rx_byte.value = b
         dut.rx_valid.value = 1
+        if last and cs_lag == 0:
+            dut.frame_active.value = 0     # rx_valid ile ayni cycle
         await ReadOnly()
         sampled.append(int(dut.tx_byte.value))
         await FallingEdge(dut.clk)
         dut.rx_valid.value = 0
+        if last and cs_lag == 1:
+            dut.frame_active.value = 0     # bir sonraki cycle
         if between:
             between(i)
         for _ in range(3):                 # gercek SPI'da byte'lar arasi ~48 cycle var
@@ -349,3 +358,78 @@ async def test_execctrl_readback(dut):
     # CLKDIV/PINCTRL hic degismedi
     for a in range(0x10, 0x18):
         assert await reg_read(dut, a) == 0xC0DE0000 | a, hex(a)
+
+
+# ------------------------------------------------------------------
+# SPI CS-hold: CS son byte ile ayni anda kalkarsa
+# ------------------------------------------------------------------
+@cocotb.test()
+async def test_cs_rise_on_last_byte(dut):
+    """Host CS'i son SCK'dan cok kisa sure sonra kaldirirsa spi_slave, son byte'in
+    rx_valid'ini ve frame_active=0'i AYNI cycle'da verebilir (cs_lag=0).
+    Son byte yine islenmeli: REG_WRITE commit, IMEM yazma, TX push, RX pop.
+    cs_lag=1 karsilastirma icin. Her komuttan sonra normal bir REG_WRITE,
+    state'in S_CMD'ye dondugunu kontrol eder.
+    Hatalar toplanir, en sonda hepsi birden raporlanir."""
+    log = await setup(dut)
+    q = deque()
+    cocotb.start_soon(rx_fifo_model(dut, 0, q))
+    errors = []
+    probe = [0x50000000]                        # her kontrol frame'inde farkli deger
+
+    def check(ok, msg):
+        if not ok:
+            errors.append(msg)
+
+    async def next_frame_ok(tag):
+        """Normal bir frame calisiyor mu? (SM3_CLKDIV = 0x16)"""
+        probe[0] += 1
+        await reg_write(dut, 0x16, probe[0])
+        check(cfg(dut, "cfg_clkdiv", 3) == probe[0],
+              f"{tag}: sonraki normal frame calismadi")
+
+    for lag in (0, 1):
+        # REG_WRITE: 4. data byte'inda commit (SM1_CLKDIV = 0x12)
+        tag = f"REG_WRITE cs_lag={lag}"
+        val = 0xA0BBCCD0 | lag
+        await frame(dut, [0x02, 0x12, *val.to_bytes(4, "big")], cs_lag=lag)
+        got = cfg(dut, "cfg_clkdiv", 1)
+        check(got == val, f"{tag}: CLKDIV1 = {got:#010x}, beklenen {val:#010x}")
+        await next_frame_ok(tag)
+
+        # IMEM_WRITE: lo byte'inda yazma
+        tag = f"IMEM_WRITE cs_lag={lag}"
+        log["imem"].clear()
+        await frame(dut, [0x01, 0x07, 0x12, 0x30 | lag], cs_lag=lag)
+        check(log["imem"] == [(7, 0x1230 | lag)], f"{tag}: imem log = {log['imem']}")
+        await next_frame_ok(tag)
+
+        # TX_BYTES: her byte bir push (SM1, shiftdir=0)
+        tag = f"TX_BYTES cs_lag={lag}"
+        log["push"].clear()
+        await frame(dut, [0x11, 0x40 | lag], cs_lag=lag)
+        check(log["push"] == [(0b0010, 0x40 | lag)], f"{tag}: push log = {log['push']}")
+        await next_frame_ok(tag)
+
+        # TX_WORDS: 4. byte'ta push (SM2)
+        tag = f"TX_WORDS cs_lag={lag}"
+        log["push"].clear()
+        await frame(dut, [0x22, 0x01, 0x02, 0x03, 0x04 | lag], cs_lag=lag)
+        check(log["push"] == [(0b0100, 0x01020304 | lag)], f"{tag}: push log = {log['push']}")
+        await next_frame_ok(tag)
+
+        # RX_READ: pop frame'in son byte'inda DEGIL, b0 teslim edilince (4. byte). Bug'dan
+        # etkilenmez; fix sonrasi bozulmadigini kontrol eder (tam 1 pop, SM0)
+        tag = f"RX_READ cs_lag={lag}"
+        word = 0xCAFE0000 | lag
+        q.append(word)
+        log["pop"].clear()
+        s = await frame(dut, [0x30, 0, 0, 0, 0], cs_lag=lag)
+        got = int.from_bytes(bytes(s[0:4]), "big")
+        check(got == word, f"{tag}: okunan {got:#010x}, beklenen {word:#010x}")
+        check(log["pop"] == [0b0001], f"{tag}: pop log = {log['pop']}")
+        check(not q, f"{tag}: word FIFO'da kaldi (pop olmadi)")
+        q.clear()
+        await next_frame_ok(tag)
+
+    assert not errors, "\n" + "\n".join(errors)
