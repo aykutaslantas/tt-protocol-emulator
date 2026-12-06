@@ -1,8 +1,8 @@
 /*
- * sm.v - Protocol emulator state machine (ISA v1 + wrap, next-PC prefetch)
+ * sm.v - Protocol emulator state machine (ISA v1 + wrap + side-set, next-PC prefetch)
  * SPDX-License-Identifier: Apache-2.0
  *
- * Instruction (16 bit): [15:12] opcode, [11:8] delay, [7:0] operand
+ * Instruction (16 bit): [15:12] opcode, [11:8] delay/side-set, [7:0] operand
  *   0x0 JMP   [7:6] kosul: 00 her zaman, 01 x!=0 (x--), 10 x==0, 11 pins_in[jmp_pin]
  *             [5:0] adres
  *   0x1 WAIT  [7] beklenen seviye, [6:5] kaynak: 00 mutlak pin, 01 in_base'e gore
@@ -22,6 +22,26 @@
  * execute olursa sonraki PC pc+1 yerine wrap_bottom olur. Ekstra tick harcamaz.
  * Kosulu tutmayan (alinmayan) JMP de wrap eder; alinan JMP her zaman kazanir.
  * wrap_en=0 (reset) -> v1 davranisi.
+ *
+ * Side-set (EXECCTRL): delay alaninin [11:8] ustunden side_count + side_opt bit alinir,
+ * delay kalan alt bitlerdir:
+ *   side_count side_opt | [11] [10] [9] [8] | delay
+ *       0        -      |  d3   d2  d1  d0  | 0-15 (v1)
+ *       1        0      |  s0   d2  d1  d0  | 0-7
+ *       2        0      |  s1   s0  d1  d0  | 0-3
+ *       1        1      |  en   s0  d1  d0  | 0-3
+ *       2        1      |  en   s1  s0  d0  | 0-1
+ *   side_count = 3 rezerve: side-set yok (delay 4 bit). s0 -> side_base, s1 -> side_base+1
+ *   (15'in ustundeki pinler gruba girmez). side_opt=1 iken en=0 olan instruction side
+ *   pinlerine dokunmaz. side_pindir=1: side bitleri pins yerine pindirs'e yazilir (open drain).
+ *   ZAMAN: side-set instruction ISSUE edildiginde uygulanir (en && tick && delay_cnt==0),
+ *   stall'dan bagimsiz. "wait 1 pin SCL side 0" once SCL'yi birakir, sonra bekler.
+ *   Stall boyunca her tick ayni deger tekrar yazilir (etkisiz).
+ *   ONCELIK: ayni instruction OUT/SET ile bir side pinine de yazarsa side-set kazanir.
+ *   Side pinleri pin maskesine eklenir (core.v'deki birlestirme onlari da gorur).
+ *
+ * release_on_disable (EXECCTRL): 1 iken SM kapaliyken hicbir pini surmez (pins_oe = 0).
+ * pindirs korunur: SM yeniden acilinca pinler geri gelir. 0 (reset) -> v1 davranisi.
  *
  * Fetch (next-PC prefetch): imem, bir SONRAKI clock'ta gecerli olacak PC ile
  * okunur (imem_addr) ve sonuc instr_q flop'una yazilir. Boylece instr_q her
@@ -55,6 +75,11 @@ module sm (
     input  wire        wrap_en,       // 1: wrap_top -> wrap_bottom donusu aktif
     input  wire [5:0]  wrap_top,      // dongunun son instruction'i
     input  wire [5:0]  wrap_bottom,   // donulecek adres
+    input  wire [3:0]  side_base,     // side-set'in ilk pini (s0)
+    input  wire [1:0]  side_count,    // side-set pin sayisi 0..2 (3: rezerve = 0)
+    input  wire        side_pindir,   // 1: side bitleri pindirs'e yazilir
+    input  wire        side_opt,      // 1: en ustteki side biti instruction basina enable
+    input  wire        release_on_disable, // 1: en=0 iken hicbir pin surulmez
 
     // Instruction memory
     output wire [5:0]  pc_o,          // o anki PC (gozlem/test icin)
@@ -118,7 +143,6 @@ module sm (
   reg  [15:0] instr_q;
 
   wire [3:0] opcode   = instr_q[15:12];
-  wire [3:0] delay    = instr_q[11:8];
   wire [2:0] dest     = instr_q[7:5];   // SET/OUT hedefi, IN kaynagi
   wire [4:0] imm5     = instr_q[4:0];   // SET: sabit, OUT/IN: bit sayisi
   wire [1:0] jmp_cond = instr_q[7:6];
@@ -128,6 +152,20 @@ module sm (
   wire       wait_pol = instr_q[7];
   wire [1:0] wait_src = instr_q[6:5];
   wire [3:0] wait_idx = instr_q[3:0];
+
+  // Side-set alani: [11:8]'in ustunden side_bits = side_npin + side_o bit alinir.
+  // Hepsi flop'lardan (instr_q, EXECCTRL): erken hazir, fetch yoluna girmez.
+  wire       side_on   = (side_count == 2'd1) || (side_count == 2'd2);  // 0, 3: yok
+  wire [1:0] side_npin = side_on ? side_count : 2'd0;                   // side pin sayisi
+  wire       side_o    = side_on && side_opt;                            // enable biti var mi
+  wire [2:0] side_bits = {1'b0, side_npin} + {2'b00, side_o};            // 0..3
+  wire [3:0] delay     = instr_q[11:8] & (4'hF >> side_bits);            // kalan alt bitler
+
+  // Deger bitleri: enable biti varsa [10:8]'den, yoksa [11:9]'dan, en ustten baslayarak
+  wire [2:0] side_top3 = side_o ? instr_q[10:8] : instr_q[11:9];
+  wire [1:0] side_data = (side_npin == 2'd2) ? side_top3[2:1]            // s1, s0
+                                             : {1'b0, side_top3[2]};     // s0
+  wire       side_req  = side_on && (!side_opt || instr_q[11]);         // pinlere dokunsun mu
 
   // ---------------------------------------------------------------
   // Register'lar
@@ -149,7 +187,9 @@ module sm (
   wire       wait_ok  = wait_src[1] | (wait_lvl == wait_pol);   // 1x: rezerve, beklemez
 
   // ---------------------------------------------------------------
-  // Blok 4: Stall ve execute kosulu
+  // Blok 4: Stall, issue ve execute kosulu
+  //   issue: instruction'in ilk tick'i (delay bitti). Stall'a bakmaz -> side-set burada.
+  //   exec : issue + stall yok -> instruction'in kendi isi burada.
   // ---------------------------------------------------------------
   wire is_pull = (opcode == OP_PULL) && !pp_push;
   wire is_push = (opcode == OP_PULL) &&  pp_push;
@@ -158,7 +198,8 @@ module sm (
   wire stall = (is_pull && pp_blk && tx_empty)
             || (is_push && pp_blk && rx_full)
             || (is_wait && !wait_ok);
-  wire exec  = en && tick && (delay_cnt == 4'd0) && !stall;
+  wire issue = en && tick && (delay_cnt == 4'd0);
+  wire exec  = issue && !stall;
 
   assign tx_pop  = exec && is_pull && !tx_empty;
   assign rx_push = exec && is_push;   // dolu + noblock: FIFO atar, overflow kalkar
@@ -172,6 +213,10 @@ module sm (
   wire [15:0] out_mask = out_ones << out_base;
   wire [15:0] set_ones = (16'd1 << set_count) - 16'd1;
   wire [15:0] set_mask = set_ones << set_base;
+  wire [15:0] side_ones = (side_npin == 2'd2) ? 16'h0003
+                        : (side_npin == 2'd1) ? 16'h0001 : 16'h0000;
+  wire [15:0] side_mask = side_ones << side_base;       // 15'in ustu duser (sarma yok)
+  wire [15:0] side_val  = {14'd0, side_data} << side_base;
 
   // SET: 5-bit sabit, gruba hizalanmis
   wire [15:0] set_val = {11'd0, imm5} << set_base;
@@ -246,7 +291,47 @@ module sm (
   end
 
   // ---------------------------------------------------------------
-  // Blok 3 + 5: Delay sayaci ve execute
+  // Pin yazmalari: once instruction'in kendisi (exec), sonra side-set (issue).
+  // Ikisi ayni pine yazarsa side-set kazanir (son atama).
+  // en=0 iken exec ve issue 0: pins/pindirs degismez.
+  // ---------------------------------------------------------------
+  reg [15:0] pins_nx, pindirs_nx;
+  always @(*) begin
+    pins_nx    = pins;
+    pindirs_nx = pindirs;
+
+    if (exec) begin
+      case (opcode)
+        OP_SET: begin
+          if (dest == 3'b000) pins_nx    = (pins    & ~set_mask) | (set_val & set_mask);
+          if (dest == 3'b100) pindirs_nx = (pindirs & ~set_mask) | (set_val & set_mask);
+        end
+        OP_OUT: begin
+          if (dest == 3'b000) pins_nx    = (pins    & ~out_mask) | (out_val & out_mask);
+          if (dest == 3'b100) pindirs_nx = (pindirs & ~out_mask) | (out_val & out_mask);
+        end
+        default: ;
+      endcase
+    end
+
+    if (issue && side_req) begin
+      if (side_pindir) pindirs_nx = (pindirs_nx & ~side_mask) | (side_val & side_mask);
+      else             pins_nx    = (pins_nx    & ~side_mask) | (side_val & side_mask);
+    end
+  end
+
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      pins    <= 16'd0;
+      pindirs <= 16'd0;
+    end else begin
+      pins    <= pins_nx;
+      pindirs <= pindirs_nx;
+    end
+  end
+
+  // ---------------------------------------------------------------
+  // Blok 3 + 5: Delay sayaci ve execute (pinler haric: yukarida)
   // ---------------------------------------------------------------
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -255,36 +340,24 @@ module sm (
       osr_cnt   <= 6'd0;
       isr       <= 32'd0;
       delay_cnt <= 4'd0;
-      pins      <= 16'd0;
-      pindirs   <= 16'd0;
     end else if (!en) begin
       delay_cnt <= 4'd0;
     end else if (tick) begin
       if (delay_cnt != 4'd0) begin
         delay_cnt <= delay_cnt - 4'd1;       // bekleme devam ediyor
       end else if (!stall) begin
-        delay_cnt <= delay;                  // bu instruction'in delay'i
+        delay_cnt <= delay;                  // bu instruction'in delay'i (side bitleri haric)
                                              // (PC: yukaridaki fetch blogu)
 
         case (opcode)
           OP_SET: begin
-            case (dest)
-              3'b000:  pins    <= (pins    & ~set_mask) | (set_val & set_mask);
-              3'b001:  x       <= {27'd0, imm5};
-              3'b100:  pindirs <= (pindirs & ~set_mask) | (set_val & set_mask);
-              default: ;
-            endcase
+            if (dest == 3'b001) x <= {27'd0, imm5};
           end
 
           OP_OUT: begin
             osr     <= osr_shifted;
             osr_cnt <= (osr_cnt > n_bits) ? (osr_cnt - n_bits) : 6'd0;
-            case (dest)
-              3'b000:  pins    <= (pins    & ~out_mask) | (out_val & out_mask);
-              3'b001:  x       <= out_data;
-              3'b100:  pindirs <= (pindirs & ~out_mask) | (out_val & out_mask);
-              default: ;
-            endcase
+            if (dest == 3'b001) x <= out_data;
           end
 
           OP_IN: begin
@@ -313,7 +386,7 @@ module sm (
 
   assign pc_o      = pc;
   assign pins_out  = pins;
-  assign pins_mask = out_mask | set_mask;
-  assign pins_oe   = pindirs & (out_mask | set_mask);
+  assign pins_mask = out_mask | set_mask | side_mask;
+  assign pins_oe   = (release_on_disable && !en) ? 16'd0 : (pindirs & pins_mask);
 
 endmodule

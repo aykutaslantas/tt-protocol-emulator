@@ -1,5 +1,5 @@
 /*
- * core.v - NSM adet state machine + paylasilan instruction memory + TX/RX FIFO'lar (ISA v1 + wrap)
+ * core.v - NSM adet state machine + paylasilan instruction memory + TX/RX FIFO'lar (ISA v1 + wrap + side-set)
  *
  *   - Her SM'in bir TX FIFO'su (host -> SM) ve bir RX FIFO'su (SM -> host) var.
  *   - Tum SM'ler ayni pins_in'i gorur (senkronizasyon project.v'de yapilir).
@@ -48,7 +48,10 @@ module core #(
                                             // [26:23] in_base, [30:27] jmp_pin,
                                             // [31] in_shiftdir
     input  wire [NSM*32-1:0] cfg_execctrl,  // [5:0] wrap_bottom, [11:6] wrap_top,
-                                            // [12] wrap_en (diger bitler rezerve)
+                                            // [12] wrap_en, [16:13] side_base,
+                                            // [18:17] side_count, [19] side_pindir,
+                                            // [20] side_opt, [21] release_on_disable
+                                            // (diger bitler rezerve)
 
     // Pinler
     input  wire [15:0]       pins_in,       // senkronize edilmis girisler (project.v)
@@ -152,6 +155,11 @@ module core #(
           .wrap_bottom (execctrl[5:0]),
           .wrap_top    (execctrl[11:6]),
           .wrap_en     (execctrl[12]),
+          .side_base   (execctrl[16:13]),
+          .side_count  (execctrl[18:17]),
+          .side_pindir (execctrl[19]),
+          .side_opt    (execctrl[20]),
+          .release_on_disable(execctrl[21]),
           .pc_o        (),                    // sadece gozlem icin, core'da kullanilmiyor
           .imem_addr   (pcs[i*AW +: AW]),     // prefetch: bir sonraki instruction'in adresi
           .instr       (instrs[i*16 +: 16]),
@@ -163,7 +171,7 @@ module core #(
           .rx_push     (rxf_push),
           .pins_in     (pins_in),
           .pins_out    (sm_pins[i*16 +: 16]),
-          .pins_mask   (),                    // ISA v1'de kullanilmiyor (pins_oe yeterli)
+          .pins_mask   (),                    // core'da kullanilmiyor (pins_oe yeterli)
           .pins_oe     (sm_oes [i*16 +: 16])
       );
     end

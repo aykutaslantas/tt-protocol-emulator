@@ -103,6 +103,11 @@ async def start_sm(dut, prog, fifo=None, period_ps=10_000, **cfg):
     dut.wrap_en.value = 0
     dut.wrap_top.value = 0
     dut.wrap_bottom.value = 0
+    dut.side_base.value = 0
+    dut.side_count.value = 0
+    dut.side_pindir.value = 0
+    dut.side_opt.value = 0
+    dut.release_on_disable.value = 0
     dut.instr.value = NOP
     dut.tx_empty.value = 1
     dut.tx_data.value = 0
