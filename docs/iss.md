@@ -152,6 +152,9 @@ python -m pytest tools/tests
 - `test_onewire.py`: the same for the 1-Wire target model (presence, ROM and scratchpad
   commands with CRC8, master timing checks) and `onewire.haay`. RTL tests:
   `test/core/test_onewire.py`.
+- `test_cec.py`: the same for the HDMI-CEC follower model (message decoding, ACK for
+  directly addressed and broadcast messages, initiator timing checks) and `cec.haay`,
+  including a lost arbitration seen by the host. RTL tests: `test/core/test_cec.py`.
 
 The tests were checked by mutation: each rule of the model was broken on purpose, one at
 a time, and the tests failed for every change that alters observable behaviour.

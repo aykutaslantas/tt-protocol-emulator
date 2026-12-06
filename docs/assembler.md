@@ -143,6 +143,7 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `i2c_master.haay` | I2C master: START, STOP, byte write and read, ACK, clock stretching | 26 |
 | `ws2812.haay` | WS2812 LED chain driver, 889 kHz, 24 bits per LED | 14 |
 | `onewire.haay` | 1-Wire master, standard speed: reset/presence, byte write and read | 25 |
+| `cec.haay` | HDMI-CEC initiator: start bit, data blocks with EOM and ACK | 20 |
 
 The UART, SPI and I2C programs produce exactly the machine code used by the RTL tests in
 `test/`, so every one of them is verified in simulation. All programs also run on the
