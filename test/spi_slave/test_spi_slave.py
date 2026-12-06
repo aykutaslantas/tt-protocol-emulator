@@ -99,7 +99,7 @@ async def test_rx_tx(dut):
 @cocotb.test()
 async def test_speeds(dut):
     """Farkli SCK hizlarinda, rastgele veriyle. clk=10 ns -> 30 ns yari periyot,
-    60 MHz sistemde 10 MHz SCK'ye denk gelir (6 clock / SCK periyodu)."""
+    40 MHz sistemde 6.67 MHz SCK'ye denk gelir (6 clock / SCK periyodu)."""
     got, frames = await setup(dut)
     for half_ns in [30, 37, 55, 123, 400]:
         got.clear()

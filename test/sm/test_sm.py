@@ -274,12 +274,12 @@ async def test_uart_hello_fast(dut):
 
 @cocotb.test()
 async def test_uart_hello_115200(dut):
-    """Ayni program, gercek ayar: 60 MHz, clkdiv = 65 + 26/256 -> 115200 baud."""
+    """Ayni program, gercek ayar: 40 MHz, clkdiv = 43 + 103/256 -> 115200 baud."""
     msg = b"Hello\r\n"
-    await start_sm(dut, UART_PROG, deque(msg), period_ps=16_666,
-                   clkdiv_int=65, clkdiv_frac=26)
+    await start_sm(dut, UART_PROG, deque(msg), period_ps=25_000,
+                   clkdiv_int=43, clkdiv_frac=103)
     got = bytearray()
     for _ in msg:
-        got.append(await uart_receive_byte(dut, bit_cycles=round(60_000_000 / 115_200)))
+        got.append(await uart_receive_byte(dut, bit_cycles=round(40_000_000 / 115_200)))
     dut._log.info(f"Alinan: {bytes(got)!r}")
     assert bytes(got) == msg
