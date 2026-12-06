@@ -94,7 +94,7 @@ command decoder.
 | `0x03` REG_READ   | `03 reg xx xx xx xx` | Read a register; MISO returns `b3..b0` during the last 4 bytes |
 | `0x1n` TX_BYTES   | `1n d d d ...` | Each byte becomes one word in SM n's TX FIFO |
 | `0x2n` TX_WORDS   | `2n w3 w2 w1 w0 ...` | Every 4 bytes become one word in SM n's TX FIFO |
-| `0x3n` RX_READ    | `3n xx xx xx xx ...` | Read words from SM n's RX FIFO, MSB first; an empty FIFO returns 0 |
+| `0x3n` RX_READ    | `3n xx xx xx xx ...` | Read words from SM n's RX FIFO, MSB first, always 4 bytes per word; an empty FIFO returns 0 |
 
 For TX_BYTES, the byte is placed at the end of the word that the SM shifts out first: bits
 `[7:0]` when the SM shifts right (LSB first), bits `[31:24]` when it shifts left (MSB first).

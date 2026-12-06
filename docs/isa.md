@@ -118,7 +118,7 @@ its own configuration.
 | RX FIFO, one per SM | 4 x 32 bit | As TX FIFO. | `src/fifo.v`, `src/core.v:122` |
 
 After reset all SMs are disabled and all configuration registers are 0
-(`src/host_ctrl.v:192-194`). The host must load a program and configure an SM before
+(`src/host_ctrl.v:196-198`). The host must load a program and configure an SM before
 enabling it.
 
 ---
@@ -352,8 +352,8 @@ meet these rules (mode 0, `clk` = system clock):
 |------|---------|-----------|--------|
 | SCK high time, SCK low time | 2 clocks each (SCK <= clk/4) | 50 ns (10 MHz) | Each level must be sampled at least once (`src/spi_slave.v:47`) |
 | SCK period, frames that read MISO (REG_READ, RX_READ) | 5 clocks plus the MISO path delay (SCK <= clk/5) | 125 ns (8 MHz) | See below |
-| CS_n low to the first SCK rising edge | 1 clock | 25 ns | CS_n and SCK pass synchronizers of the same depth (`src/spi_slave.v:53-54`) |
-| Last SCK edge to CS_n high | none | none | A last byte that completes in the clock in which CS_n rises is still processed (`src/host_ctrl.v:208`, `src/host_ctrl.v:292`) |
+| CS_n low to the first SCK rising edge | 2 clocks | 50 ns | CS_n and SCK pass synchronizers of the same depth (`src/spi_slave.v:53-54`). Simulation passes with less, but if CS_n is captured one clock late, the first SCK rising edge is not seen inside the frame; 2 clocks keep a margin. Mode 0 with SCK <= clk/4 meets this already. |
+| Last SCK falling edge to CS_n high | none | none | A last byte that completes in the clock in which CS_n rises is still processed (`src/host_ctrl.v:208`, `src/host_ctrl.v:292`) |
 | CS_n high between frames | 2 clocks | 50 ns | The decoder must see CS_n high for at least one clock to return to the command state (`src/host_ctrl.v:292`). Simulation passes with 1 clock but does not model metastability; 2 clocks keep a margin. |
 
 **MISO.** MISO is valid at most 3 clocks after the last SCK rising edge inside a byte, and at
@@ -692,7 +692,7 @@ the bit order on the wire.
 | 0 (right) | the low `n` bits | LSB first | `[7:0]` | UART |
 | 1 (left)  | the high `n` bits | MSB first | `[31:24]` | SPI, I2C |
 
-Sources: `src/sm.v:185-187` (SM), `src/host_ctrl.v:173`, `src/host_ctrl.v:303` (host).
+Sources: `src/sm.v:185-187` (SM), `src/host_ctrl.v:177`, `src/host_ctrl.v:312` (host).
 
 The host command TX_BYTES aligns each byte to the end of the word that the SM consumes
 first, so eight `out pins, 1` instructions after a `PULL` always send the byte in the
@@ -749,9 +749,9 @@ See Sections 5.5 and 5.6.
 
 | Host command | FIFO | Effect | Source |
 |--------------|------|--------|--------|
-| TX_BYTES (`0x1n`) | TX of SM n | Each data byte becomes one word, aligned by `out_shiftdir` (Section 6.1). | `src/host_ctrl.v:303` |
-| TX_WORDS (`0x2n`) | TX of SM n | Every 4 data bytes, MSB first, become one word. | `src/host_ctrl.v:301` |
-| RX_READ (`0x3n`) | RX of SM n | Returns words MSB first. An empty FIFO returns 0 and is not popped. A word is popped only after its last byte has been sent. | `src/host_ctrl.v:10-13`, `src/host_ctrl.v:155` |
+| TX_BYTES (`0x1n`) | TX of SM n | Each data byte becomes one word, aligned by `out_shiftdir` (Section 6.1). | `src/host_ctrl.v:312` |
+| TX_WORDS (`0x2n`) | TX of SM n | Every 4 data bytes, MSB first, become one word. | `src/host_ctrl.v:310` |
+| RX_READ (`0x3n`) | RX of SM n | Returns words MSB first, starting with the byte after the command. An empty FIFO returns 0 and is not popped. A word is popped when its last byte is loaded for sending, during the third byte of the word, so the host must always read whole words: the command and then 4n bytes. A frame that ends one byte early loses that word's last byte. | `src/host_ctrl.v:158-159`, `src/host_ctrl.v:278-282` |
 
 FIFO state is reported in STATUS (Section 9.2). The overflow flags stay set until the host
 writes 1 to the corresponding STATUS bit.
@@ -847,7 +847,7 @@ unchanged.
 
 ### 9.1 Register map
 
-The host accesses these registers with REG_WRITE and REG_READ (`src/host_ctrl.v:16-24`):
+The host accesses these registers with REG_WRITE and REG_READ (`src/host_ctrl.v:20-28`):
 
 | Address | Name | Access | Content |
 |---------|------|--------|---------|
@@ -863,7 +863,7 @@ fourth data byte arrives (`src/host_ctrl.v:247-263`).
 
 ### 9.2 STATUS
 
-Bit `n` of each field belongs to SM n (`src/host_ctrl.v:122-127`).
+Bit `n` of each field belongs to SM n (`src/host_ctrl.v:126-131`).
 
 | Bits | Field | Meaning |
 |------|-------|---------|
@@ -927,7 +927,7 @@ then run in lockstep if their clock dividers are equal.
 
 ### 9.6 SMn_EXECCTRL
 
-Address `0x18 + n` (`src/host_ctrl.v:133-135`).
+Address `0x18 + n` (`src/host_ctrl.v:137-139`).
 
 | Bits | Field | Meaning |
 |------|-------|---------|
@@ -936,8 +936,8 @@ Address `0x18 + n` (`src/host_ctrl.v:133-135`).
 | `[12]`    | `wrap_en`     | 1: wrap enabled; 0: ISA v1 behaviour |
 | `[31:13]` | reserved      | Writes are ignored, reads return 0 |
 
-Only bits `[12:0]` are stored (`src/host_ctrl.v:73`, `src/host_ctrl.v:262`); a read returns
-them with the reserved bits as 0 (`src/host_ctrl.v:148`). Source: `src/core.v:152-154`.
+Only bits `[12:0]` are stored (`src/host_ctrl.v:77`, `src/host_ctrl.v:262`); a read returns
+them with the reserved bits as 0 (`src/host_ctrl.v:152`). Source: `src/core.v:152-154`.
 
 ---
 
