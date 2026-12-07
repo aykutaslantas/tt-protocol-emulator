@@ -41,7 +41,8 @@ def clkdiv(integer, frac=0):
 class Board:
     """Bir SM + pad'ler + karsi taraftaki cihazlar, clock clock."""
 
-    def __init__(self, program, clk, pinctrl_fields, start_label=None, ext=0):
+    def __init__(self, program, clk, pinctrl_fields, start_label=None, ext=0, side_base=0,
+                 release_on_disable=False):
         prog = asm.assemble_file(PROGRAMS / program)
         self.labels = prog.labels
         if start_label:
@@ -50,7 +51,8 @@ class Board:
         self.sm.imem_write(0, prog.words)
         self.sm.set_clkdiv(clk)
         self.sm.set_pinctrl(pinctrl(**pinctrl_fields))
-        self.sm.set_execctrl(prog.execctrl)       # .wrap_target / .wrap (yoksa 0)
+        # .wrap_target / .wrap / .side_set (yoksa 0); side_base pin yerlesimi
+        self.sm.set_execctrl(prog.execctrl_for(side_base, release_on_disable))
         self.ext = ext            # giris pad'lerine disaridan surulen degerler (0-3, 7)
         self.pull_low = 0         # uio hatlarini 0'a ceken cihazlar
         self.devices = []
@@ -273,10 +275,13 @@ MOSI, MISO, SCK, CS = 0, 3, 8, 9
 
 class SpiTarget:
     """Mode 0 slave: CS dusunce ilk biti surer, SCK yukselince MOSI'yi okur,
-    SCK dusunce sonraki biti surer. Her byte'ta replies'tan bir byte gonderir."""
+    SCK dusunce sonraki biti surer. Her byte'ta replies'tan bir byte gonderir.
+    tco: MISO, kenari gordukten kac clock sonra degisir (cikis gecikmesi)."""
 
-    def __init__(self, replies):
+    def __init__(self, replies, tco=0):
         self.replies = list(replies)
+        self.tco = tco
+        self.pending = []           # (kalan clock, MISO biti)
         self.received, self.frames = [], []
         self.prev_sck = self.prev_cs = 1
         self.shift_in = self.nbits = 0
@@ -292,10 +297,20 @@ class SpiTarget:
         self._drive(board)
 
     def _drive(self, board):
-        bit = (self.out >> 7) & 1
-        board.ext = (board.ext & ~(1 << MISO)) | (bit << MISO)
+        self.pending.append([self.tco, (self.out >> 7) & 1])
+
+    def _settle(self, board):
+        while self.pending and self.pending[0][0] <= 0:
+            bit = self.pending.pop(0)[1]
+            board.ext = (board.ext & ~(1 << MISO)) | (bit << MISO)
+        for p in self.pending:
+            p[0] -= 1
 
     def clock(self, board):
+        self._step(board)
+        self._settle(board)
+
+    def _step(self, board):
         sck, cs = board.line(SCK), board.line(CS)
         if self.prev_cs and not cs:                 # CS dustu: yeni pencere
             self.frames.append([])
@@ -329,14 +344,17 @@ def spi_word(byte, last):
     return (byte << 24) | (int(last) << 23)
 
 
-def run_spi(xfers, replies):
-    b = Board("spi_master.haay", clkdiv(1),
+SPI_PROGRAMS = ["spi_master.haay", "spi_master_v2.haay"]
+
+
+def run_spi(xfers, replies, program="spi_master.haay", clk=1, tco=0):
+    b = Board(program, clkdiv(clk),
               dict(out_base=MOSI, out_count=1, set_base=SCK, set_count=2, out_shiftdir=1,
-                   in_base=MISO, in_shiftdir=1))
+                   in_base=MISO, in_shiftdir=1), side_base=SCK)
     words = [1 << 31]                                # init: MOSI cikis
     for xf in xfers:
         words += [spi_word(d, i == len(xf) - 1) for i, d in enumerate(xf)]
-    target, drain = SpiTarget(replies), RxDrain()
+    target, drain = SpiTarget(replies, tco), RxDrain()
     b.devices += [TxFeeder(words), target, drain]
     n = sum(len(x) for x in xfers)
     b.run_until(lambda: len(drain.words) == n and b.line(CS) == 1)
@@ -345,11 +363,13 @@ def run_spi(xfers, replies):
     return target, [w & 0xFF for w in drain.words], b
 
 
-def test_spi_transfer():
-    """spi_master.haay: MOSI byte'lari slave'e, slave cevaplari RX FIFO'ya ([7:0])."""
+@pytest.mark.parametrize("clk", [1, 8, 60])
+@pytest.mark.parametrize("program", SPI_PROGRAMS)
+def test_spi_transfer(program, clk):
+    """MOSI byte'lari slave'e, slave cevaplari RX FIFO'ya ([7:0])."""
     xfers = [[0x9F, 0x00, 0x00], [0xA5]]
     replies = [0x11, 0xEF, 0x40, 0x5A]
-    target, rx, b = run_spi(xfers, replies)
+    target, rx, b = run_spi(xfers, replies, program, clk)
     assert target.frames == xfers                    # last biti CS pencerelerini ayirdi
     assert rx == [0x11, 0xEF, 0x40, 0x5A]
     assert b.line(CS) == 1 and b.line(SCK) == 0      # bosta: CS pasif, SCK dusuk (mode 0)
@@ -360,6 +380,35 @@ def test_spi_sck_timing():
     target, _, _ = run_spi([[0x3C, 0xC3]], [0, 0])
     assert set(target.sck_high_runs) == {3}
     assert 3 in target.sck_low_runs
+
+
+@pytest.mark.parametrize("clk", [1, 3])
+def test_spi_v2_sck_timing(clk):
+    """spi_master_v2.haay: bit basina 5 tick, SCK 2 tick yuksek, byte icinde 3 tick dusuk."""
+    target, _, _ = run_spi([[0x3C, 0xC3]], [0, 0], "spi_master_v2.haay", clk)
+    assert set(target.sck_high_runs) == {2 * clk}
+    assert 3 * clk in target.sck_low_runs and min(target.sck_low_runs) == 3 * clk
+
+
+def spi_max_tco(program, clk):
+    """Programin dogru okudugu en buyuk slave cikis gecikmesi (clock)."""
+    best = -1
+    for tco in range(0, 6 * clk):
+        _, rx, _ = run_spi([[0x00, 0x00, 0x00]], [0x5A, 0xA5, 0x3C], program, clk, tco)
+        if rx != [0x5A, 0xA5, 0x3C]:
+            break
+        best = tco
+    return best
+
+
+@pytest.mark.parametrize("clk, margin", [(1, 1), (2, 6), (8, 36)])
+def test_spi_miso_margin(clk, margin):
+    """MISO payi (cip seviyesi, 2 clock giris gecikmesi): slave, SCK'nin dustugunu pinde
+    gordukten tco clock sonra MISO'yu degistirir. v2'de SCK'yi dusuren 'in', MISO'yu
+    2 clock onceki haliyle okur (spi_master_v2.haay basligi): pay v1 ile ayni,
+    CLKDIV 1'de tco <= 1 clock (pindeki SCK dususunden sonra 2 clock icinde)."""
+    assert spi_max_tco("spi_master.haay", clk) == margin
+    assert spi_max_tco("spi_master_v2.haay", clk) == margin
 
 
 # ======================================================================
@@ -382,6 +431,18 @@ def i2c_write(byte):
 
 def i2c_read(ack):
     return int(ack) << 21
+
+
+def i2c_write_v2(byte):
+    return ((~byte & 0xFF) << 1) << 22             # i2c_master_v2.haay: BYTE verisi [30:22]
+
+
+def i2c_read_v2(ack):
+    return int(ack) << 22
+
+
+I2C_FORMATS = {"i2c_master.haay": (i2c_write, i2c_read),
+               "i2c_master_v2.haay": (i2c_write_v2, i2c_read_v2)}
 
 
 class I2cTarget:
@@ -468,29 +529,59 @@ class I2cTarget:
         self.k = 1
 
 
-def run_i2c(cmds, target):
-    b = Board("i2c_master.haay", clkdiv(1),
-              dict(out_base=SDA, out_count=1, set_base=SCL, set_count=1, out_shiftdir=1,
-                   in_base=SDA, in_shiftdir=1))
+class I2cTiming:
+    """SCL'nin yuksek/dusuk sureleri (clock) ve master'in SDA'yi SCL'nin degistigi
+    clock'ta birakmasi ya da cekmesi (yanlis START/STOP riski)."""
+
+    def __init__(self):
+        self.high, self.low = [], []
+        self.prev = None
+        self.run = 0
+        self.same_edge = 0
+
+    def clock(self, board):
+        scl, sda_oe = board.line(SCL), (board.sm.state.pad_oe >> SDA) & 1
+        if self.prev is not None:
+            pscl, psda_oe = self.prev
+            if scl != pscl:
+                (self.high if pscl else self.low).append(self.run)
+                self.run = 0
+                if sda_oe != psda_oe:
+                    self.same_edge += 1
+        self.run += 1
+        self.prev = (scl, sda_oe)
+
+
+I2C_PROGRAMS = list(I2C_FORMATS)
+
+
+def run_i2c(cmds, target, program="i2c_master.haay", clk=1, timing=None):
+    fields = dict(out_base=SDA, out_count=1, out_shiftdir=1, in_base=SDA, in_shiftdir=1)
+    if program == "i2c_master.haay":
+        fields.update(set_base=SCL, set_count=1)
+    b = Board(program, clkdiv(clk), fields, side_base=SCL, release_on_disable=True)
     drain = RxDrain()
     feeder = TxFeeder(cmds)
-    b.devices += [feeder, target, drain]
+    b.devices += [feeder, target, drain] + ([timing] if timing else [])
     nbytes = sum(1 for c in cmds if c >> 31 == 0)
     top = b.labels["top"]
     b.run_until(lambda: len(drain.words) == nbytes and not feeder.words
                 and b.sm.state.tx_level == 0 and b.sm.state.pc == top and b.sm.state.stalled)
-    for _ in range(100):
+    for _ in range(100 * clk):
         b.step()
     return [((w >> 1) & 0xFF, w & 1) for w in drain.words], b
 
 
-def test_i2c_write_then_read():
-    """i2c_master.haay: yazma (adres + 2 byte, hepsi ACK), repeated START ile okuma (ACK, NACK)."""
+@pytest.mark.parametrize("clk", [1, 8, 60])
+@pytest.mark.parametrize("program", I2C_PROGRAMS)
+def test_i2c_write_then_read(program, clk):
+    """Yazma (adres + 2 byte, hepsi ACK), repeated START ile okuma (ACK, NACK)."""
+    wr, rd = I2C_FORMATS[program]
     t = I2cTarget(0x50, mem=[0xDE, 0xAD])
-    cmds = [i2c_start(), i2c_write(0x50 << 1), i2c_write(0x12), i2c_write(0x34),
-            i2c_start(), i2c_write((0x50 << 1) | 1), i2c_read(True), i2c_read(False),
+    cmds = [i2c_start(), wr(0x50 << 1), wr(0x12), wr(0x34),
+            i2c_start(), wr((0x50 << 1) | 1), rd(True), rd(False),
             i2c_stop()]
-    res, b = run_i2c(cmds, t)
+    res, b = run_i2c(cmds, t, program, clk)
     assert t.events == ["S", "S", "P"]
     assert t.written == [0x12, 0x34]
     assert res[:3] == [(0xA0, 0), (0x12, 0), (0x34, 0)]               # yazma: hepsi ACK
@@ -500,23 +591,79 @@ def test_i2c_write_then_read():
     assert b.line(SDA) == 1 and b.line(SCL) == 1                     # bus bos
 
 
-def test_i2c_wrong_address_nack():
+@pytest.mark.parametrize("program", I2C_PROGRAMS)
+def test_i2c_wrong_address_nack(program):
+    wr, _ = I2C_FORMATS[program]
     t = I2cTarget(0x50, mem=[])
-    res, _ = run_i2c([i2c_start(), i2c_write(0x51 << 1), i2c_stop()], t)
+    res, _ = run_i2c([i2c_start(), wr(0x51 << 1), i2c_stop()], t, program)
     assert res == [(0xA2, 1)]
     assert t.events == ["S", "P"]
 
 
-def test_i2c_clock_stretching():
-    """i2c_master.haay: target her ACK'ten sonra SCL'yi dusuk tutar (clock stretching).
-    Master 'wait 1 pin SCL' ile bekler: stretch 40'tan 80'e cikinca transfer tam
-    2 x 40 clock uzar (2 ACK), sonuclar degismez."""
-    cmds = [i2c_start(), i2c_write(0x50 << 1), i2c_write(0x77), i2c_stop()]
+@pytest.mark.parametrize("program", I2C_PROGRAMS)
+def test_i2c_clock_stretching(program):
+    """Target her ACK'ten sonra SCL'yi dusuk tutar (clock stretching).
+    Master 'wait 1 pin SCL' ile bekler (v2: 'side 0' SCL'yi birakir, sonra bekler):
+    stretch 40'tan 80'e cikinca transfer tam 2 x 40 clock uzar (2 ACK), sonuclar degismez."""
+    wr, _ = I2C_FORMATS[program]
+    cmds = [i2c_start(), wr(0x50 << 1), wr(0x77), i2c_stop()]
     runs = {}
     for stretch in (40, 80):
         t = I2cTarget(0x50, mem=[], stretch=stretch)
-        res, b = run_i2c(list(cmds), t)
+        res, b = run_i2c(list(cmds), t, program)
         assert res == [(0xA0, 0), (0x77, 0)]
         assert t.written == [0x77] and t.events == ["S", "P"]
         runs[stretch] = b.cycle
     assert runs[80] - runs[40] == 2 * 40
+
+
+@pytest.mark.parametrize("clk, high", [(1, 7), (2, 10), (3, 15), (4, 16), (8, 32), (60, 240)])
+def test_i2c_v2_bit_timing(clk, high):
+    """i2c_master_v2.haay: byte icinde SCL 5 tick dusuk; yuksek 4 tick, CLKDIV 1-3'te
+    WAIT'in SCL'yi 3 clock gec gormesi yuzunden daha uzun (program basligi).
+    SDA hicbir zaman SCL'nin degistigi clock'ta degismez (yanlis START/STOP olmaz)."""
+    tm = I2cTiming()
+    wr, rd = I2C_FORMATS["i2c_master_v2.haay"]
+    cmds = [i2c_start(), wr(0x50 << 1), wr(0x5A), i2c_stop()]
+    res, _ = run_i2c(cmds, I2cTarget(0x50, mem=[]), "i2c_master_v2.haay", clk, tm)
+    assert res == [(0xA0, 0), (0x5A, 0)]
+    assert tm.same_edge == 0
+    bit_high = tm.high[1:-2]                       # START ve STOP disinda
+    assert set(bit_high) == {high}, tm.high
+    assert 5 * clk in tm.low and min(tm.low) == 5 * clk
+
+
+def test_i2c_v2_100khz_and_400khz():
+    """i2c_master_v2.haay basligindaki CLKDIV degerleri, 40 MHz'de: bit periyodu ve
+    I2C'nin minimum SCL sureleri (100 kHz: dusuk 4.7 us, yuksek 4.0 us; 400 kHz: 1.3 / 0.6 us)."""
+    wr, _ = I2C_FORMATS["i2c_master_v2.haay"]
+    for (integer, frac), (t_low, t_high), period in (((44, 114), (4.7, 4.0), 10.0),
+                                                     ((11, 29), (1.3, 0.6), 2.5)):
+        tm = I2cTiming()
+        b = Board("i2c_master_v2.haay", clkdiv(integer, frac),
+                  dict(out_base=SDA, out_count=1, out_shiftdir=1, in_base=SDA, in_shiftdir=1),
+                  side_base=SCL)
+        drain = RxDrain()
+        b.devices += [TxFeeder([i2c_start(), wr(0xA0), wr(0xFF)]), I2cTarget(0x50, []), drain, tm]
+        b.run_until(lambda: len(drain.words) == 2)
+        us = 0.025                                 # 40 MHz
+        assert min(tm.low[1:]) * us >= t_low and min(tm.high[1:]) * us >= t_high
+        periods = sorted((h + l) * us for h, l in zip(tm.high[1:], tm.low[1:]))
+        assert abs(periods[len(periods) // 2] - period) <= 0.03, periods
+
+
+def test_i2c_v2_release_on_disable():
+    """release_on_disable = 1 ile durdurulan SM bus'i birakir: SM, BYTE ortasinda SCL'yi
+    cekerken kapatilinca iki hat da pull-up ile 1 olur (isa.md 3.6)."""
+    wr, _ = I2C_FORMATS["i2c_master_v2.haay"]
+    t = I2cTarget(0x50, mem=[])
+    b = Board("i2c_master_v2.haay", clkdiv(4),
+              dict(out_base=SDA, out_count=1, out_shiftdir=1, in_base=SDA, in_shiftdir=1),
+              side_base=SCL, release_on_disable=True)
+    b.devices += [TxFeeder([i2c_start(), wr(0x00)]), t]
+    b.run_until(lambda: b.sm.state.pc == b.labels["bitloop"] and b.line(SCL) == 0
+                and b.line(SDA) == 0)
+    b.sm.enable(False)
+    for _ in range(3):
+        b.step()
+    assert b.line(SCL) == 1 and b.line(SDA) == 1
