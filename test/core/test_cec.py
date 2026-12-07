@@ -7,7 +7,8 @@ modeli test/common/models/cec.py (ayni model ISS testlerinde de kullaniliyor).
 Hat open-drain: SM pindirs ile, follower'lar kendi cekmeleriyle hatti 0'a ceker.
 Program sadece tick'e baglidir (1 tick = 50 us; cipte 40 MHz ve CLKDIV 2000). Bir CEC
 mesaji onlarca ms surdugu icin simulasyon 1 MHz clock ve CLKDIV 50 kullanir: ayni tick,
-40 kat daha az clock.
+40 kat daha az clock. En kisa senaryo (polling) bir kez de cipin gercek ayariyla kosar:
+40 MHz ve CLKDIV 2000 (yaklasik 1.2 milyon clock).
 """
 
 import os
@@ -29,7 +30,7 @@ from test_core import NSM, configure, feeder, load_program, rx_read, setup  # no
 PROG = asm.assemble_file(os.path.join(HERE, "..", "..", "tools", "programs", "cec.haay"))
 CEC = 10                                  # uio[2]
 CLK_NS = 1000                             # 1 MHz
-BLOCK_CLOCKS = 10 * 2400                  # 10 bit x 2.4 ms
+BLOCK_MS = 24                             # 10 bit x 2.4 ms
 
 
 async def bus(dut, devices):
@@ -40,17 +41,19 @@ async def bus(dut, devices):
         value = (int(dut.pins_out.value) >> CEC) & 1
         line = 0 if (driven and not value) or any(pulls) else 1
         dut.pins_in.value = line << CEC
-        t = get_sim_time(unit="ns")
+        t = get_sim_time(unit="ns")       # model zamani: ns (clock'tan bagimsiz)
         pulls = [d.step(t, line) for d in devices]
 
 
-async def start(dut, devices):
-    await setup(dut, CLK_NS, "ns")
+async def start(dut, devices, period_ps=CLK_NS * 1000, clkdiv=50):
+    """period_ps / clkdiv: 1 tick = 50 us olmali (1 MHz / 50 ya da 40 MHz / 2000)."""
+    assert period_ps * clkdiv == 50_000_000
+    await setup(dut, period_ps, "ps")
     dut.pins_in.value = 1 << CEC          # bos hat yuksek (pull-up); SM'ler hala kapali
     await load_program(dut, PROG.words)
     pinctrl = pack_pinctrl_v1(out_base=CEC, out_count=1, set_base=CEC, set_count=1, shiftdir=1,
                               in_base=CEC, in_shiftdir=1)
-    await configure(dut, [pack_clkdiv(50)] * NSM, [pinctrl] + [0] * (NSM - 1))
+    await configure(dut, [pack_clkdiv(clkdiv)] * NSM, [pinctrl] + [0] * (NSM - 1))
     cocotb.start_soon(bus(dut, devices))
     await ClockCycles(dut.clk, 4)
     await FallingEdge(dut.clk)
@@ -62,12 +65,13 @@ def block_word(byte, eom):
     return (~bits & 0x3FF) << 21
 
 
-async def send(dut, blocks):
+async def send(dut, blocks, clocks_per_ms=1000):
     """START + bloklar arka arkaya; her blogun RX kelimesi (10 orneklenmis bit)."""
     words = [1 << 31] + [block_word(b, i == len(blocks) - 1) for i, b in enumerate(blocks)]
     cocotb.start_soon(feeder(dut, {0: words}))
-    rx = await rx_read(dut, 0, len(blocks), timeout=5000 + len(blocks) * BLOCK_CLOCKS)
-    await ClockCycles(dut.clk, 5000)
+    rx = await rx_read(dut, 0, len(blocks),
+                       timeout=clocks_per_ms * (5 + len(blocks) * BLOCK_MS))
+    await ClockCycles(dut.clk, 5 * clocks_per_ms)
     return rx
 
 
@@ -103,3 +107,16 @@ async def test_cec_broadcast_two_followers(dut):
     assert [w & 1 for w in rx] == [1, 1]
     assert tv.frames[0].data == amp.frames[0].data == [0x36]
     assert tv.errors == amp.errors == []
+
+
+@cocotb.test(timeout_time=100, timeout_unit="ms")
+async def test_cec_polling_40mhz(dut):
+    """Cipin gercek ayari: 40 MHz, CLKDIV 2000. Var olan bir cihaza polling (4 -> 0,
+    tek blok, EOM): TV ACK'ler, follower modeli zamanlama hatasi bulmaz."""
+    tv = CecFollower(address=0)
+    await start(dut, [tv], period_ps=25000, clkdiv=2000)
+    rx = await send(dut, [0x40], clocks_per_ms=40_000)
+    assert rx == [(0x40 << 2) | 0b10], [hex(w) for w in rx]     # data, EOM 1, ACK 0
+    f = tv.frames[0]
+    assert (f.initiator, f.destination, f.data) == (4, 0, [])
+    assert tv.errors == [], tv.errors
