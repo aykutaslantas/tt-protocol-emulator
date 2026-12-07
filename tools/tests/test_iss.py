@@ -13,6 +13,8 @@ bolum numarasi). RTL'e bakilmaz: RTL ile karsilastirma lockstep testinin isi.
   6. Instruction'lar (5.1 - 5.8), shift yonleri (6), cikis enable (8.3)
   7. Zamanlama: stall + delay suresi (3.5), tepki suresi ve min darbe (3.7)
   8. Wrap ve EXECCTRL (3.8, 9.5, 9.6)
+  9. Instruction register (3.2)
+ 10. Side-set ve release_on_disable (3.6, 3.9, 9.6)
 """
 
 import pathlib
@@ -290,16 +292,20 @@ def pinctrl(out_base=0, out_count=0, set_base=0, set_count=0, out_shiftdir=0,
             | (jmp_pin << 27) | (in_shiftdir << 31))
 
 
-def make(source, clk=clkdiv(1), input_latency=0, output_latency=1, execctrl=None, **pc_fields):
+def make(source, clk=clkdiv(1), input_latency=0, output_latency=1, execctrl=None,
+         side_base=0, release_on_disable=False, **pc_fields):
     """Assembler ile programi yukler, SM'i bir clock kapali tutar ve acar.
     input_latency=0: pins_in dogrudan SM'in gordugu deger (instruction testleri icin).
-    execctrl: verilmezse programin .wrap_target / .wrap'inden (wrap yoksa 0)."""
+    execctrl: verilmezse programin .wrap_target / .wrap / .side_set'inden, side_base ve
+    release_on_disable ile (hicbiri yoksa 0)."""
     prog = asm.assemble(source)
     sm = Sm(input_latency=input_latency, output_latency=output_latency)
     sm.imem_write(0, prog.words)
     sm.set_clkdiv(clk)
     sm.set_pinctrl(pinctrl(**pc_fields))
-    sm.set_execctrl(prog.execctrl if execctrl is None else execctrl)
+    if execctrl is None:
+        execctrl = prog.execctrl_for(side_base, release_on_disable)
+    sm.set_execctrl(execctrl)
     sm.step()
     sm.enable()
     return sm
@@ -748,12 +754,19 @@ def nop_wrap_sm(word, start=0):
 
 
 def test_execctrl_fields_and_reserved_bits():
-    """isa.md 9.6: [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en; sadece [12:0] saklanir."""
+    """isa.md 9.6: [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en, [16:13] side_base,
+    [18:17] side_count, [19] side_pindir, [20] side_opt, [21] release_on_disable;
+    sadece [21:0] saklanir."""
     e = iss.ExecCtrl.decode(execctrl(0x15, 0x2A))
     assert (e.wrap_bottom, e.wrap_top, e.wrap_en) == (0x15, 0x2A, 1)
+    assert (e.side_base, e.side_count, e.side_pindir, e.side_opt, e.release_on_disable) == \
+        (0, 0, 0, 0, 0)
+    e = iss.ExecCtrl.decode((0xB << 13) | (2 << 17) | (1 << 19) | (1 << 20) | (1 << 21))
+    assert (e.wrap_en, e.side_base, e.side_count, e.side_pindir, e.side_opt,
+            e.release_on_disable) == (0, 0xB, 2, 1, 1, 1)
     sm = Sm()
     sm.set_execctrl(0xFFFF_FFFF)
-    assert sm.execctrl_word == 0x1FFF
+    assert sm.execctrl_word == 0x3F_FFFF
 
 
 def test_execctrl_reset_value():
@@ -914,3 +927,206 @@ def test_imem_write_start_addr_while_disabled():
     sm.step()                                # kopya artik yeni kelime
     sm.enable()
     assert sm.step().x == 9
+
+
+# ======================================================================
+# 10. Side-set ve release_on_disable (isa.md 3.6, 3.9, 9.6)
+# ======================================================================
+def side_execctrl(base, count, opt=0, pindir=0, rod=0):
+    """SMn_EXECCTRL side-set alanlari, isa.md 9.6'dan (wrap kapali)."""
+    return (base << 13) | (count << 17) | (pindir << 19) | (opt << 20) | (rod << 21)
+
+
+def runs(values):
+    """[1,1,0,0,0] -> [(1, 2), (0, 3)]: ardisik ayni degerlerin uzunlugu."""
+    out = []
+    for v in values:
+        if out and out[-1][0] == v:
+            out[-1] = (v, out[-1][1] + 1)
+        else:
+            out.append((v, 1))
+    return out
+
+
+def pin(st, n, field="pins"):
+    return (getattr(st, field) >> n) & 1
+
+
+@pytest.mark.parametrize("count, opt, delay_bits", [(0, 0, 4), (1, 0, 3), (2, 0, 2),
+                                                    (1, 1, 2), (2, 1, 1)])
+def test_side_split_table(count, opt, delay_bits):
+    """isa.md 4.1 tablosu: side bitleri delay alaninin ustunden, delay kalan alt bitler."""
+    e = iss.ExecCtrl.decode(side_execctrl(0, count, opt))
+    assert e.side_bits == 4 - delay_bits
+    for field in range(16):
+        delay, side = e.split(field << 8)
+        assert delay == field & ((1 << delay_bits) - 1)
+        top = field >> delay_bits
+        if count == 0 or (opt and not top >> count):
+            assert side is None
+        else:
+            assert side == top & ((1 << count) - 1)
+
+
+def test_side_basic_same_edge():
+    """isa.md 3.9: side_count = 2; s0 -> side_base, s1 -> side_base + 1, instruction'in
+    issue kenarinda. Side pinleri SM'in pin maskesine eklenir: pindirs ile surulur."""
+    sm = make(".side_set 2\n.wrap_target\nset x, 0 side 1\nset x, 1 side 2\nset x, 2 side 3\n"
+              "set x, 3 side 0\n.wrap", side_base=4)
+    sts = sm.run(5)
+    assert [(st.pins >> 4) & 3 for st in sts] == [1, 2, 3, 0, 1]
+    assert [st.x for st in sts] == [0, 1, 2, 3, 0]
+    assert all(st.pins & ~0x30 == 0 and st.oe == 0 for st in sts)   # pindirs 0: surulmez
+    sm.pindirs = 0xFFFF
+    assert sm.step().oe == 0x0030
+
+
+@pytest.mark.parametrize("count, opt", [(1, 0), (2, 0), (1, 1), (2, 1)])
+def test_side_delay_range(count, opt):
+    """isa.md 3.9: delay, kalan alt bitlerle tam calisir; side bitleri delay'e sizmaz.
+    s0 her instruction'da degisir: yuksek ve dusuk run'lar max_delay + 1 tick."""
+    max_delay = (1 << (4 - count - opt)) - 1
+    sm = make(f".side_set {count}{' opt' if opt else ''}\n.wrap_target\n"
+              f"set x, 0 side 1 [{max_delay}]\nset x, 0 side 0 [{max_delay}]\n.wrap", side_base=6)
+    r = runs([pin(st, 6) for st in sm.run(8 * (max_delay + 1))])
+    assert r and all(n == max_delay + 1 for _, n in r[1:-1]), r
+
+
+def test_side_opt_enable():
+    """isa.md 3.9: side_opt = 1 iken side'siz instruction (en = 0) side pinine dokunmaz."""
+    sm = make(".side_set 1 opt\nset x, 0 side 1\nset x, 1\nset x, 2 side 0\nset x, 3\n" + HALT,
+              side_base=4)
+    assert [pin(st, 4) for st in sm.run(5)] == [1, 1, 0, 0, 0]
+
+
+def test_side_pindir():
+    """isa.md 3.9: side_pindir = 1 iken side bitleri pindirs'e yazilir (open drain):
+    pin degeri 0 kalir, sadece output enable degisir."""
+    sm = make(".side_set 1 opt pindirs\nset x, 0 side 1\nset x, 0 side 0\nset x, 0 side 1\n" + HALT,
+              side_base=9)
+    sts = sm.run(4)
+    assert [pin(st, 9, "pindirs") for st in sts] == [1, 0, 1, 1]
+    assert [pin(st, 9, "oe") for st in sts] == [1, 0, 1, 1]
+    assert all(st.pins == 0 for st in sts)
+
+
+@pytest.mark.parametrize("clk", [1, 3])
+def test_side_issue_time_on_stalled_wait(clk):
+    """isa.md 3.9: side-set issue'da uygulanir, stall'u beklemez. 'wait 1 pin SCL side 0'
+    SCL'yi birakir ve SCL yukselene kadar bekler (clock stretching). Execute anina
+    baglansaydi SCL hic yukselemezdi (deadlock). Stall boyunca deger tekrar yazilir."""
+    src = (".side_set 1 opt pindirs\nset pindirs, 0 side 1\nwait 1 pin 1 side 0\n"
+           "set pindirs, 1\n" + HALT)
+    sm = make(src, clk=clkdiv(clk), side_base=9, set_base=0, set_count=1, in_base=8)
+    st = execute(sm, 1)
+    assert pin(st, 9, "oe") == 1                       # SCL cekili
+    sts = sm.run(10 * clk, pins=0)                     # SCL dusuk tutuluyor (stretching)
+    first_tick = next(st for st in sts if st.tick)
+    assert first_tick.stalled and pin(first_tick, 9, "oe") == 0   # ilk issue'da birakildi
+    assert all(st.pc == 1 and pin(st, 0, "oe") == 0 for st in sts)  # WAIT stall'da
+    assert all(pin(st, 9, "oe") == 0 for st in sts[sts.index(first_tick):])
+    st = execute(sm, 1, pins=1 << 9)                   # SCL yukseldi
+    assert st.pc == 2
+    st = execute(sm, 1, pins=1 << 9)
+    assert pin(st, 0, "oe") == 1 and pin(st, 9, "oe") == 0
+
+
+def test_side_issue_time_on_stalled_pull():
+    """isa.md 3.9: bos FIFO'da bekleyen 'pull block side 1' de pinini hemen yazar."""
+    sm = make(".side_set 1\npull block side 1\nout x, 32 side 0\nhalt: jmp halt side 0", side_base=2)
+    sts = sm.run(5)
+    assert all(st.stalled and pin(st, 2) == 1 for st in sts)
+    sm.tx_push(0x1234)
+    st = execute(sm, 1)
+    assert st.pc == 1 and pin(st, 2) == 1
+    st = sm.step()
+    assert st.x == 0x1234 and pin(st, 2) == 0
+
+
+def test_side_not_during_delay():
+    """isa.md 3.9: side-set sadece issue tick'inde; delay sayarken ve tick olmayan
+    clock'larda pin degismez."""
+    sm = make(".side_set 1\nset x, 0 side 1 [3]\nset x, 0 side 0 [3]\njmp 0 side 0",
+              clk=clkdiv(2), side_base=0)
+    sts = sm.run(20)
+    changes = [i for i in range(1, len(sts)) if pin(sts[i], 0) != pin(sts[i - 1], 0)]
+    assert all(sts[i].tick and sts[i].delay == 3 for i in changes) and changes
+
+
+def test_side_wins_over_set_and_out():
+    """isa.md 3.9: ayni instruction ayni pine OUT/SET ile de yazarsa side-set kazanir,
+    pins ve pindirs icin ayri ayri. Grubun side olmayan pinleri instruction'dan gelir."""
+    sm = make(".side_set 1\nset pins, 3 side 0\nhalt: jmp halt side 0",
+              side_base=0, set_base=0, set_count=2)
+    st = execute(sm, 1)
+    assert st.pins & 3 == 0b10                          # pin 0: side 0, pin 1: SET 1
+    sm = make(".side_set 1 pindirs\nset pindirs, 3 side 0\nhalt: jmp halt side 0",
+              side_base=0, set_base=0, set_count=2)
+    st = execute(sm, 1)
+    assert st.pindirs & 3 == 0b10
+    sm = make(".side_set 2\npull block side 0\nout pins, 4 side 3\nhalt: jmp halt side 3",
+              side_base=1, out_base=0, out_count=4)
+    sm.tx_push(0x0)
+    st = execute(sm, 2)
+    assert st.pins & 0xF == 0b0110                      # OUT 0000, side pinleri 1, 2
+
+
+@pytest.mark.parametrize("count, opt", [(3, 0), (3, 1), (0, 1)])
+def test_side_reserved_values(count, opt):
+    """isa.md 3.9: side_count = 3 ve (side_opt = 1, side_count = 0) rezerve: side-set
+    yok, delay 4 bit tam (16 tick), maskeye pin eklenmez."""
+    sm = make("set pins, 1 [15]\nset pins, 0 [15]",
+              execctrl=side_execctrl(4, count, opt) | execctrl(0, 1), set_base=0, set_count=1)
+    sts = sm.run(80)
+    r = runs([pin(st, 0) for st in sts])
+    assert all(n == 16 for _, n in r[1:-1]), r
+    assert all(st.pins & ~1 == 0 for st in sts)
+    assert iss.ExecCtrl.decode(side_execctrl(4, count, opt)).side_mask == 0
+
+
+def test_side_pins_do_not_wrap_above_15():
+    """isa.md 3.9, 8.2: side_base = 15, side_count = 2: s1 pin 16 olurdu, gruba girmez."""
+    e = iss.ExecCtrl.decode(side_execctrl(15, 2))
+    assert e.side_mask == 0x8000
+    sm = make(".side_set 2\nset x, 0 side 3\nhalt: jmp halt side 3", side_base=15)
+    st = execute(sm, 1)
+    assert st.pins == 0x8000
+
+
+@pytest.mark.parametrize("rod", [0, 1])
+def test_release_on_disable(rod):
+    """isa.md 3.6: release_on_disable = 1 iken kapali SM hicbir pini surmez (oe = 0);
+    pindirs korunur, SM acilinca pinler geri gelir. 0: v1 davranisi, kapali SM surer."""
+    sm = make("set pindirs, 1\nset pins, 1\n" + HALT, set_base=8, set_count=1,
+              release_on_disable=bool(rod))
+    st = execute(sm, 2)
+    assert pin(st, 8, "oe") == 1
+    sm.enable(False)
+    sts = sm.run(3)
+    assert all(pin(st, 8, "oe") == 1 - rod and st.pindirs == 1 << 8 for st in sts)
+    assert pin(sts[-1], 8, "pad_oe") == 1 - rod
+    sm.enable()
+    st = sm.step()
+    assert pin(st, 8, "oe") == 1 and st.pins == 1 << 8
+
+
+def test_release_on_disable_pad_timing():
+    """isa.md 3.6, 3.7: birakma SM register'i degil, CTRL'in dogrudan sonucu: pad, CTRL
+    yazildiktan sonraki kenarda degisir (cikis register'i). Model: enable() sonraki
+    step()'te etkili oldugu icin oe ve pad_oe ayni step'te degisir."""
+    sm = make("set pindirs, 1\n" + HALT, set_count=1, release_on_disable=True)
+    execute(sm, 1)
+    sm.run(2)
+    sm.enable(False)
+    st = sm.step()
+    assert st.oe == 0 and st.pad_oe == 0
+    sm.enable()
+    st = sm.step()
+    assert st.oe == 1 and st.pad_oe == 1
+
+
+def test_side_set_not_while_disabled():
+    """isa.md 3.6, 3.9: kapali SM instruction issue etmez: side pinleri degismez."""
+    sm = make(".side_set 1\nset x, 0 side 1\nhalt: jmp halt side 1", side_base=3)
+    sm.enable(False)
+    assert all(st.pins == 0 for st in sm.run(5))

@@ -10,6 +10,7 @@ Assembler testleri (pytest): python -m pytest tools/tests
   5. Hatalar: her hata turu dogru satiri ve dogru mesaji verir.
   6. Ciktilar: listing, hex, Python listesi, IMEM_WRITE frame'i, MicroPython modulu.
   7. Wrap: .wrap_target / .wrap -> EXECCTRL (docs/isa.md bolum 3.8, 9.6).
+  8. Side-set: .side_set / side -> [11:8] alani ve EXECCTRL (docs/isa.md bolum 3.9, 9.6).
 """
 
 import pathlib
@@ -277,8 +278,8 @@ def test_module_and_listing_with_wrap():
     ns = {}
     exec(prog.to_module("uart_rx_wrap"), ns)
     assert ns["EXECCTRL"] == prog.execctrl == pe.uart_rx_v2(4)[1]
-    assert prog.to_listing().splitlines()[-1] == \
-        f"; wrap: after 13 continue at 4, EXECCTRL = 0x{prog.execctrl:08X}"
+    assert prog.to_listing().splitlines()[-2:] == [
+        "; wrap: after 13 continue at 4", f"; EXECCTRL = 0x{prog.execctrl:08X}"]
 
 
 def test_cli_frame_matches_info_example(capsys):
@@ -376,3 +377,155 @@ def test_wrap_does_not_change_the_words():
     plain = (PROGRAMS / "uart_rx_wrap.haay").read_text(encoding="utf-8")
     plain = "\n".join(l for l in plain.splitlines() if not l.strip().startswith(".wrap"))
     assert asm.assemble(plain).words == with_wrap.words
+
+
+# ======================================================================
+# 8. Side-set (docs/isa.md bolum 3.9, 4.1, 9.6)
+# ======================================================================
+SIDE_CONFIGS = [(1, False), (2, False), (1, True), (2, True)]
+
+
+def side_field(count, opt, value, delay):
+    """[11:8] alanini docs/isa.md 4.1 tablosundan bit bit kurar (assembler'dan bagimsiz):
+    ustte en (opt), sonra s(count-1)..s0, en altta delay."""
+    bits = []
+    if opt:
+        bits.append(0 if value is None else 1)
+    for k in reversed(range(count)):
+        bits.append(0 if value is None else (value >> k) & 1)
+    dbits = 4 - len(bits)
+    bits += [(delay >> k) & 1 for k in reversed(range(dbits))]
+    assert len(bits) == 4 and delay < (1 << dbits)
+    return int("".join(map(str, bits)), 2)
+
+
+def directive(count, opt, pindirs=False):
+    return f".side_set {count}" + (" opt" if opt else "") + (" pindirs" if pindirs else "")
+
+
+@pytest.mark.parametrize("count, opt", SIDE_CONFIGS)
+def test_side_field_matches_table(count, opt):
+    """Her side degeri ve her delay icin [11:8] alani tablodaki gibi; operand bitleri degismez."""
+    max_delay = (1 << (4 - count - opt)) - 1
+    for value in range(1 << count):
+        for delay in range(max_delay + 1):
+            w = words(f"{directive(count, opt)}\nset x, 5 side {value} [{delay}]")[0]
+            assert w == 0x7025 | (side_field(count, opt, value, delay) << 8), (value, delay, hex(w))
+
+
+@pytest.mark.parametrize("count, opt", [(1, True), (2, True)])
+def test_side_optional(count, opt):
+    """opt: side'siz instruction en = 0 alir, delay yine sinirli."""
+    max_delay = (1 << (4 - count - opt)) - 1
+    w = words(f"{directive(count, opt)}\njmp 3 [{max_delay}]")[0]
+    assert w == (side_field(count, opt, None, max_delay) << 8) | 3
+    assert (w >> 11) & 1 == 0
+
+
+@pytest.mark.parametrize("source, word", [
+    # docs/isa.md 3.9 ornekleri: I2C (1 opt pindirs) ve SPI (2 opt)
+    (".side_set 1 opt pindirs\nwait 1 pin 1 side 0 [3]", 0x1BA1),
+    (".side_set 1 opt pindirs\nout pindirs, 1 side 1 [2]", 0x3E81),
+    (".side_set 1 opt pindirs\npull block", 0x4040),
+    (".side_set 2 opt\nset pindirs, 3 side 2", 0x7C83),
+    (".side_set 2 opt\njmp x--, 0 side 1 [1]", 0x0B40),
+    (".side_set 2\npull side 3", 0x4C40),            # operand'siz instruction
+    (".SIDE_SET 1\nset x, 0 SIDE 1 [7]", 0x7F20),      # buyuk/kucuk harf
+    (".side_set 1\nl: set x, 0 side 1\njmp l side 0", None),
+])
+def test_side_examples(source, word):
+    w = words(source)
+    if word is not None:
+        assert w[0] == word, hex(w[0])
+    else:
+        assert w == [0x7820, 0x0000]
+
+
+@pytest.mark.parametrize("source, line, message", [
+    ("set x, 0 side 1", 1, "'side' needs a .side_set directive"),
+    (".side_set 1\nset x, 0", 2, "missing 'side' value"),
+    (".side_set 1\nset x, 0 side 2", 2, "side value must be 0..1, got 2"),
+    (".side_set 2\nset x, 0 side 4", 2, "side value must be 0..3, got 4"),
+    (".side_set 1\nset x, 0 side 0 [8]", 2, "delay must be 0..7 with '.side_set 1'"),
+    (".side_set 2\nset x, 0 side 0 [4]", 2, "delay must be 0..3 with '.side_set 2'"),
+    (".side_set 1 opt\nset x, 0 [4]", 2, "delay must be 0..3 with '.side_set 1 opt'"),
+    (".side_set 2 opt pindirs\nset x, 0 [2]", 2, "delay must be 0..1"),
+    (".side_set 0", 1, "side-set pin count must be 1..2, got 0"),
+    (".side_set 3", 1, "side-set pin count must be 1..2, got 3"),
+    (".side_set", 1, "usage: .side_set count [opt] [pindirs]"),
+    (".side_set 1 optional", 1, "invalid .side_set option 'optional'"),
+    (".side_set 1 opt opt", 1, "repeated .side_set option"),
+    ("set x, 0\n.side_set 1", 2, ".side_set must come before the first instruction"),
+    (".side_set 1\n.side_set 1", 2, ".side_set is already set"),
+    (".side_set 1\nside: set x, 0 side 0", 2, "reserved word"),
+    (".side_set 1\nset x, 0 side", 2, "invalid set value"),
+])
+def test_side_errors(source, line, message):
+    with pytest.raises(asm.AsmError) as e:
+        asm.assemble(source, filename="t.haay")
+    assert e.value.line == line
+    assert message in e.value.message
+
+
+@pytest.mark.parametrize("pindirs", [False, True])
+@pytest.mark.parametrize("count, opt", SIDE_CONFIGS)
+def test_side_execctrl(count, opt, pindirs):
+    """EXECCTRL: [18:17] side_count, [19] side_pindir, [20] side_opt (docs/isa.md 9.6).
+    side_base ve release_on_disable host'un secimi: execctrl_for()."""
+    prog = asm.assemble(f"{directive(count, opt, pindirs)}\nset x, 0 side 0")
+    assert prog.execctrl == (count << 17) | (pindirs << 19) | (opt << 20)
+    assert prog.execctrl_for(side_base=9) == prog.execctrl | (9 << 13)
+    assert prog.execctrl_for(side_base=15, release_on_disable=True) == \
+        prog.execctrl | (15 << 13) | (1 << 21)
+    with pytest.raises(ValueError):
+        prog.execctrl_for(side_base=16)
+
+
+def test_side_and_wrap_execctrl():
+    prog = asm.assemble(".side_set 1 opt\n.wrap_target\nset x, 0\nset x, 1 side 1\n.wrap", base=5)
+    assert prog.execctrl == (1 << 20) | (1 << 17) | (1 << 12) | (6 << 6) | 5
+    assert asm.assemble("set x, 0").execctrl_for(release_on_disable=True) == 1 << 21
+
+
+@pytest.mark.parametrize("count, opt", SIDE_CONFIGS)
+def test_side_round_trip(count, opt):
+    """Her kelime: side-set ayariyla disassemble -> assemble ayni kelimeyi verir."""
+    ss = asm.SideSet(count, opt)
+    head = ss.directive() + "\n"
+    bad = [w for w in range(1 << 16) if words(head + asm.disassemble(w, ss)) != [w]]
+    assert not bad, f"{len(bad)} kelime: ilk {bad[0]:#06x} -> {asm.disassemble(bad[0], ss)}"
+
+
+@pytest.mark.parametrize("word, side_set, text", [
+    (0x1BA1, asm.SideSet(1, True, True), "wait 1 pin 1 side 0 [3]"),
+    (0x4040, asm.SideSet(1, True, True), "pull block"),
+    (0x0B40, asm.SideSet(2, True), "jmp x--, 0 side 1 [1]"),
+    (0x7F20, asm.SideSet(1), "set x, 0 side 1 [7]"),
+    (0x7020, asm.SideSet(2), "set x, 0 side 0"),
+    (0x7420, asm.SideSet(1, True), ".word 0x7420"),   # en = 0 ama s0 = 1: kullanilmayan bit
+])
+def test_side_disassemble_text(word, side_set, text):
+    assert asm.disassemble(word, side_set) == text
+
+
+def test_side_outputs(tmp_path, capsys):
+    """Listing, MicroPython modulu ve --disasm --side-set."""
+    src = tmp_path / "s.haay"
+    src.write_text(".side_set 2 opt\nset pindirs, 3 side 2\nout pins, 1 [1]\njmp 0 side 1 [1]\n")
+    prog = asm.assemble_file(src)
+    tail = prog.to_listing().splitlines()[-2:]
+    assert tail == ["; side-set: 2 pin(s) from side_base, optional",
+                    f"; EXECCTRL = 0x{prog.execctrl:08X} (side_base 0: add side_base << 13)"]
+    ns = {}
+    exec(prog.to_module("s"), ns)
+    assert ns["EXECCTRL"] == prog.execctrl and ns["EXECCTRL_SIDE_BASE_SHIFT"] == 13
+
+    hexfile = tmp_path / "s.hex"
+    asm.main([str(src), "-f", "hex", "-o", str(hexfile)])
+    assert asm.main([str(hexfile), "--disasm", "--side-set", "2 opt"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[0].strip() == ".side_set 2 opt"
+    source = "\n".join([lines[0]] + [line.split(None, 2)[2] for line in lines[1:]])
+    assert words(source) == prog.words
+    assert asm.main([str(hexfile), "--disasm", "--side-set", "3"]) == 1
+    assert "side-set pin count must be 1..2" in capsys.readouterr().err
