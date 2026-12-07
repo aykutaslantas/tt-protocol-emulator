@@ -21,6 +21,8 @@ command line also uses the assembler, `tools/asm.py`). It is tested with Python 
 | Registers `pc`, `x`, `osr`, `isr`, `pins`, `pindirs` and the delay counter | 2.1 |
 | CLKDIV and PINCTRL fields, OUT and SET pin groups, output enable | 8.2, 8.3, 9.3, 9.4 |
 | EXECCTRL fields and program wrap | 3.8, 9.6 |
+| Side-set: issue-time write, enable bit, priority over OUT/SET, reserved settings | 3.9, 4.1 |
+| `release_on_disable` | 3.6, 8.3 |
 | Fractional clock divider | 3.1 |
 | Execution, delay, stall, enable and disable | 3.2 - 3.6 |
 | Instruction register (the SM's copy of the word at `pc`) and IMEM writes while the SM runs | 3.2 |
@@ -98,7 +100,7 @@ Other methods: `run(cycles, pins)` (pins may be a function of the clock number),
 `reset()` (everything except the instruction memory, isa.md 2.3), and the properties
 `clkdiv`, `pinctrl` and `execctrl`, which return the decoded fields.
 
-`set_execctrl` keeps only bits `[12:0]` (isa.md 9.6). Writing EXECCTRL while the SM is
+`set_execctrl` keeps only bits `[21:0]` (isa.md 9.6). Writing EXECCTRL while the SM is
 enabled is undefined on the chip (isa.md 9.5), so the model raises `IssError` instead of
 guessing a behaviour.
 
@@ -125,7 +127,7 @@ python tools/iss.py PROGRAM.haay [--clkdiv INT[:FRAC]] [--pinctrl VALUE] [--exec
 |--------|---------|
 | `--clkdiv` | Tick period, `INT` or `INT:FRAC` with `FRAC` in 1/256 clock (default 1) |
 | `--pinctrl` | SMn_PINCTRL value (default 0) |
-| `--execctrl` | SMn_EXECCTRL value (default: from the program's `.wrap_target` and `.wrap`) |
+| `--execctrl` | SMn_EXECCTRL value (default: from the program's `.wrap_target`, `.wrap` and `.side_set`, with `side_base` 0) |
 | `--start` | Label to start from; replaces `start_addr` |
 | `--tx` | Words for the TX FIFO, pushed while it is not full |
 | `--pins` | Constant value of the 16 input pads (default 0) |
@@ -162,7 +164,11 @@ python -m pytest tools/tests
   decoding, clock divider, delay and stall, every instruction and its corner cases, FIFO
   interactions, input and output latency, the reaction time and minimum pulse width of
   Section 3.7, and every rule of program wrap (Section 3.8: jumps, delay and stall at the
-  wrap point, `wrap_bottom` above `wrap_top`, one-instruction loops, EXECCTRL fields), and
+  wrap point, `wrap_bottom` above `wrap_top`, one-instruction loops, EXECCTRL fields),
+  side-set and `release_on_disable` (Sections 3.6 and 3.9: every row of the encoding
+  table, the enable bit, `side_pindir`, the side-set write on a stalled `WAIT` and a
+  stalled `PULL`, no write on delay ticks or while disabled, priority over `OUT` and `SET`,
+  the reserved settings, pins above 15, release and pad timing), and
   IMEM writes while the SM runs (Section 3.2: the address the SM is at, the address it moves
   to on the same clock or one clock later, an unreached address, `start_addr` while
   disabled).
@@ -170,7 +176,12 @@ python -m pytest tools/tests
   level against device models written from the program headers: a UART receiver and
   transmitter (including back-to-back frames at -4.5 % and +3.5 % baud error and a framing
   error), an SPI mode 0 target, and an I2C target with clock stretching. The UART tests
-  also run the wrap versions of both programs.
+  also run the wrap versions of both programs. The SPI and I2C tests also run the side-set
+  versions (`spi_master_v2.haay`, `i2c_master_v2.haay`) at CLKDIV 1, 8 and 60, and measure
+  their timing: SCK and SCL high and low times per CLKDIV, the 100 kHz and 400 kHz settings
+  of the I2C program, that the I2C master never changes SDA on the clock on which SCL
+  changes, and the largest MISO output delay of the SPI target that both SPI programs
+  still read correctly.
 - `test_ws2812.py`: the WS2812 LED chain model in `test/common/models/` is tested on its
   own (every timing violation is reported), then `ws2812.haay` runs on the model at chip
   level: colours, exact bit timing across LED boundaries, latch when the host pauses, and
@@ -216,8 +227,8 @@ LOCKSTEP_RUNS=50 LOCKSTEP_CYCLES=10000 make
 
 | Test | Stimulus |
 |------|----------|
-| `test_random_programs` | 64 random instruction words (one in ten fully random, so reserved opcodes, sources and destinations occur), random CLKDIV, PINCTRL and EXECCTRL per SM, SMs disabled and reconfigured at random times, and IMEM writes while the SMs run, aimed at each SM's `pc`, `pc + 1` and `wrap_bottom` |
-| `test_example_programs` | The programs in `tools/programs/`, several at a time at their own base addresses, with their entry points and EXECCTRL values |
+| `test_random_programs` | 64 random instruction words (one in ten fully random, so reserved opcodes, sources and destinations occur), random CLKDIV, PINCTRL and EXECCTRL per SM (wrap, all side-set settings including the reserved ones, and `release_on_disable`), SMs disabled and reconfigured at random times, and IMEM writes while the SMs run, aimed at each SM's `pc`, `pc + 1` and `wrap_bottom` |
+| `test_example_programs` | The programs in `tools/programs/`, several at a time at their own base addresses, with their entry points and EXECCTRL values (random `side_base` and `release_on_disable`) |
 
 Both tests drive random input pins and switch the host traffic between phases: normal, no
 TX words (blocking PULL waits, non-blocking PULL takes `x`), no RX reads (blocking PUSH
@@ -232,3 +243,9 @@ non-blocking PULL, pin groups, relative WAIT pins, the fractional divider, the i
 register, FIFO overflow and pin merging), each made in a copy of the RTL. Every one was
 reported. It also reports the version of the model before the instruction register was
 added, at the first IMEM write to an address an SM was waiting at.
+
+The side-set RTL was checked the same way, with 9 more changes to `src/sm.v`: side-set at
+execute instead of issue, the side-set pins missing from the pin mask, `release_on_disable`
+ignored, the delay not masked, `side_count = 3` not treated as reserved, `side_opt` acting
+without side-set pins, `side_pindir` inverted, the value bits taken from the wrong
+position, and `OUT`/`SET` winning over side-set. The lockstep reported all 9.
