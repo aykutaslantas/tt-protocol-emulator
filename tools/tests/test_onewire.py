@@ -6,7 +6,7 @@
      dalgasina karsi presence, komutlar ve zamanlama ihlalleri.
   2. Program (tools/programs/onewire.haay) ISS'te, cip seviyesinde (40 MHz, CLKDIV 40):
      presence, READ ROM, scratchpad yaz/oku (CRC8 ile), cihaz yokken presence yok,
-     master zamanlamasi.
+     master zamanlamasi, en kotu durum cihazi (0 bitini 15 us tutar) ve ornekleme payi.
 """
 
 import pathlib
@@ -19,7 +19,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "test" / "common"))
 sys.path.insert(0, str(ROOT / "tools" / "tests"))
 
-from models.onewire import US, OneWireTarget, crc8          # noqa: E402
+from models.onewire import READ0_LOW_MIN, US, OneWireTarget, crc8  # noqa: E402
 from test_iss_programs import Board                         # noqa: E402
 
 ROM = OneWireTarget.make_rom(0x2D, 0x0123456789AB)
@@ -168,8 +168,8 @@ class Host:
         return bytes(self.touch(0xFF) for _ in range(n))
 
 
-def run(dev):
-    b = Board("onewire.haay", MHZ << 16,
+def run(dev, program="onewire.haay"):
+    b = Board(program, MHZ << 16,
               dict(out_base=DQ, out_count=1, set_base=DQ, set_count=1, in_base=DQ))
     b.devices.append(Bus(dev))
     return Host(b), b
@@ -226,3 +226,43 @@ def test_program_slot_timing():
     assert lows[1:] == [6, 6, 65, 65, 6, 65, 6, 65]
     slots = [(b2 - a) / MHZ for a, b2 in zip(falls[1:], falls[2:])]
     assert set(slots) == {69}
+
+
+def test_model_read0_low_option():
+    """Model: read0_low 15 us'den kisa olamaz (standart: cihaz 0'i en az 15 us tutar)."""
+    with pytest.raises(ValueError):
+        OneWireTarget(ROM, read0_low=READ0_LOW_MIN - 1)
+    assert OneWireTarget(ROM, read0_low=READ0_LOW_MIN).read0_low == 15 * US
+
+
+def test_program_worst_case_device():
+    """0 bitini sadece 15 us tutan cihaz: READ ROM ve scratchpad (CRC8) dogru okunur."""
+    dev = OneWireTarget(ROM, read0_low=READ0_LOW_MIN)
+    host, _ = run(dev)
+    assert host.reset()
+    host.write([0x33])
+    assert host.read(8) == ROM
+    assert host.reset()
+    host.write([0xCC, 0x4E, 0x00, 0x81, 0x7E, 0xFF])
+    assert host.reset()
+    host.write([0xCC, 0xBE])
+    data = host.read(9)
+    assert data[:4] == b"\x00\x81\x7E\xFF" and crc8(data) == 0
+    assert dev.errors == []
+
+
+def reads_rom_byte(hold_ns):
+    """Cihaz 0 bitlerini hold_ns tutarken program ROM'un ilk byte'ini (0x2D) dogru okur mu."""
+    dev = OneWireTarget(ROM)
+    dev.read0_low = hold_ns              # 15 us alti: sadece payi olcmek icin
+    host, _ = run(dev)
+    host.reset()
+    host.write([0x33])
+    return host.read(1) == ROM[:1]
+
+
+def test_program_sampling_margin():
+    """onewire.haay hatti 13 us'de orneklemeli: pin gecikmeleriyle (cikis 1, giris 2
+    clock) okunabilen en kisa tutma 12.925 us. En kotu durum cihazina (15 us) pay 2 us."""
+    assert reads_rom_byte(12_925)
+    assert not reads_rom_byte(12_900)

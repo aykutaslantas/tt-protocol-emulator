@@ -7,6 +7,7 @@ Hat open-drain ve pull-up'li: master da target da hatti sadece 0'a cekebilir.
 Model zamanla ilerler: her ornekte hattin seviyesini alir, hatti cekip cekmedigini dondurur.
 
     dev = OneWireTarget(rom=OneWireTarget.make_rom(0x2D, 0x0123456789AB))
+    dev = OneWireTarget(rom, read0_low=READ0_LOW_MIN)   # en kotu durum cihazi
     pull = dev.step(t_ns, line)     # line: hattin seviyesi (cekmeler dahil); pull: 0'a cek
     dev.errors                      # zamanlama ve protokol ihlalleri (zaman, aciklama)
     dev.log                         # olaylar: ("reset",), ("rx", byte), ("tx", byte)
@@ -17,7 +18,9 @@ Master zamanlamasi (us), denetlenen sinirlar:
   slot    : iki slot baslangici arasi >= 61 (60 + 1 recovery)
 Target zamanlamasi (us):
   presence: reset bittikten 30 sonra, 120 boyunca dusuk
-  okuma 0 : slot basindan itibaren 30 boyunca dusuk (master 15'te ornekler)
+  okuma 0 : slot basindan itibaren read0_low boyunca dusuk. Varsayilan 30 (tipik
+            cihaz); READ0_LOW_MIN = 15 standardin izin verdigi en kisa sure: master
+            hatti 15 us'den once orneklemeli
   yazilan biti slot basindan 30 sonra ornekler
 
 Komutlar (byte'lar LSB once):
@@ -35,7 +38,8 @@ SLOT_MIN = 61 * US
 PRESENCE_WAIT = 30 * US
 PRESENCE_LOW = 120 * US
 SAMPLE_AT = 30 * US
-READ0_LOW = 30 * US
+READ0_LOW = 30 * US              # tipik cihaz
+READ0_LOW_MIN = 15 * US          # en kotu durum: cihaz 0 bitini sadece 15 us tutar
 
 READ_ROM, SKIP_ROM = 0x33, 0xCC
 WRITE_SCRATCHPAD, READ_SCRATCHPAD = 0x4E, 0xBE
@@ -55,9 +59,12 @@ def crc8(data):
 
 
 class OneWireTarget:
-    def __init__(self, rom, scratchpad=None):
+    def __init__(self, rom, scratchpad=None, read0_low=READ0_LOW):
         if len(rom) != 8 or crc8(rom[:7]) != rom[7]:
             raise ValueError("rom must be 8 bytes with a valid CRC8 in the last byte")
+        if read0_low < READ0_LOW_MIN:
+            raise ValueError("read0_low must be at least 15 us (READ0_LOW_MIN)")
+        self.read0_low = read0_low
         self.rom = bytes(rom)
         self.scratchpad = bytearray(scratchpad or bytes(8))
         self.errors = []
@@ -113,7 +120,7 @@ class OneWireTarget:
             self._sending = True
             bit = self._tx_bits.pop(0)
             if bit == 0:
-                self._pull_from, self._pull_until = t, t + READ0_LOW
+                self._pull_from, self._pull_until = t, t + self.read0_low
         else:
             self._sending = False
             self._sample_at = t + SAMPLE_AT
