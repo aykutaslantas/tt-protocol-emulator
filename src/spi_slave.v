@@ -62,13 +62,13 @@ module spi_slave (
   // Katman 2: bit <-> byte
   // ---------------------------------------------------------------
   reg [2:0] bit_cnt;
-  reg [7:0] rx_shift;
+  reg [6:0] rx_shift;                // son 7 bit; 8. bit dogrudan rx_byte'a gider
   reg [7:0] tx_shift;
 
   always @(posedge clk) begin
     if (!rst_n || !cs_active) begin
       bit_cnt  <= 3'd0;
-      rx_shift <= 8'd0;
+      rx_shift <= 7'd0;
       rx_valid <= 1'b0;
       tx_shift <= 8'd0;              // CS pasifken MISO = 0
     end else begin
@@ -83,7 +83,7 @@ module spi_slave (
 
       // MOSI: her SCK yukselen kenarinda bir bit, 8 bitte bir byte
       if (sck_rise) begin
-        rx_shift <= {rx_shift[6:0], mosi_bit};
+        rx_shift <= {rx_shift[5:0], mosi_bit};
         bit_cnt  <= bit_cnt + 3'd1;
         if (bit_cnt == 3'd7)
           rx_valid <= 1'b1;

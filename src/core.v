@@ -89,9 +89,13 @@ module core #(
   genvar i;
   generate
     for (i = 0; i < NSM; i = i + 1) begin : g_sm
+      // Bilerek kullanilmayan bitler: clkdiv[7:0] (CLKDIV'in alt byte'i, readback icin
+      // saklaniyor), execctrl[31:22] (rezerve, host_ctrl'den sabit 0).
+      /* verilator lint_off UNUSEDSIGNAL */
       wire [31:0] clkdiv   = cfg_clkdiv  [i*32 +: 32];
       wire [31:0] pinctrl  = cfg_pinctrl [i*32 +: 32];
       wire [31:0] execctrl = cfg_execctrl[i*32 +: 32];
+      /* verilator lint_on UNUSEDSIGNAL */
 
       // TX FIFO -> SM
       wire [31:0] txf_data;
@@ -137,6 +141,8 @@ module core #(
       );
       assign rx_full[i] = rxf_full;
 
+      // pc_o (gozlem/test) ve pins_mask (SM icinde kullaniliyor) core'da bos birakilir.
+      /* verilator lint_off PINCONNECTEMPTY */
       sm u_sm (
           .clk         (clk),
           .rst_n       (rst_n),
@@ -174,6 +180,7 @@ module core #(
           .pins_mask   (),                    // core'da kullanilmiyor (pins_oe yeterli)
           .pins_oe     (sm_oes [i*16 +: 16])
       );
+      /* verilator lint_on PINCONNECTEMPTY */
     end
   endgenerate
 

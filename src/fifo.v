@@ -34,9 +34,10 @@ module fifo #(
   reg [AW-1:0]    wr_ptr;
   reg [AW-1:0]    rd_ptr;
   reg [AW:0]      count;             // 0..DEPTH (1 bit fazla)
+  localparam [AW:0] DEPTH_C = DEPTH; // count ile ayni genislikte (Verilator WIDTHEXPAND)
 
   assign empty    = (count == 0);
-  assign full     = (count == DEPTH);
+  assign full     = (count == DEPTH_C);
   assign pop_data = mem[rd_ptr];     // FWFT: siradaki word hep cikista
 
   wire do_push = push && !full;      // doluyken yazma reddedilir
