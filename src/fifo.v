@@ -34,7 +34,9 @@ module fifo #(
   reg [AW-1:0]    wr_ptr;
   reg [AW-1:0]    rd_ptr;
   reg [AW:0]      count;             // 0..DEPTH (1 bit fazla)
+  /* verilator lint_off WIDTHTRUNC */  // DEPTH, AW+1 bite sigar (tanim geregi)
   localparam [AW:0] DEPTH_C = DEPTH; // count ile ayni genislikte (Verilator WIDTHEXPAND)
+  /* verilator lint_on WIDTHTRUNC */
 
   assign empty    = (count == 0);
   assign full     = (count == DEPTH_C);

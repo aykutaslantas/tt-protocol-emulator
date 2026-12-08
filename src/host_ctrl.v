@@ -83,8 +83,10 @@ module host_ctrl #(
 
   // NSM'in 3 ve 4 bitlik halleri: adres alanlariyla ayni genislikte karsilastirma
   // (Verilator WIDTHEXPAND). NSM <= 4 oldugu icin deger degismez.
+  /* verilator lint_off WIDTHTRUNC */  // NSM <= 4: 3 bite sigar
   localparam [2:0] NSM_3 = NSM;
   localparam [3:0] NSM_4 = NSM;
+  /* verilator lint_on WIDTHTRUNC */
 
   // ---------------------------------------------------------------
   // 1. State'ler: "frame'in neresindeyim?"
