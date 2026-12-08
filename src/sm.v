@@ -161,10 +161,10 @@ module sm (
   wire [2:0] side_bits = {1'b0, side_npin} + {2'b00, side_o};            // 0..3
   wire [3:0] delay     = instr_q[11:8] & (4'hF >> side_bits);            // kalan alt bitler
 
-  // Deger bitleri: enable biti varsa [10:8]'den, yoksa [11:9]'dan, en ustten baslayarak
-  wire [2:0] side_top3 = side_o ? instr_q[10:8] : instr_q[11:9];
-  wire [1:0] side_data = (side_npin == 2'd2) ? side_top3[2:1]            // s1, s0
-                                             : {1'b0, side_top3[2]};     // s0
+  // Deger bitleri: enable biti varsa [10:9]'dan, yoksa [11:10]'dan (ustteki s1 ya da s0)
+  wire [1:0] side_top2 = side_o ? instr_q[10:9] : instr_q[11:10];
+  wire [1:0] side_data = (side_npin == 2'd2) ? side_top2                 // s1, s0
+                                             : {1'b0, side_top2[1]};     // s0
   wire       side_req  = side_on && (!side_opt || instr_q[11]);         // pinlere dokunsun mu
 
   // ---------------------------------------------------------------

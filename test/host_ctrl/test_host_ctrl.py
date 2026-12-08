@@ -433,3 +433,34 @@ async def test_cs_rise_on_last_byte(dut):
         await next_frame_ok(tag)
 
     assert not errors, "\n" + "\n".join(errors)
+
+
+# ------------------------------------------------------------------
+# Frame basinda MISO (Antigravity #3)
+# ------------------------------------------------------------------
+@cocotb.test()
+async def test_miso_zero_at_frame_start(dut):
+    """spi_slave, frame basinda (cs_fall) tx_byte'i MISO shifter'ina yukler. O anda
+    rx_byte hala onceki frame'in son byte'idir. Onceki frame 0x30 (RX_READ) ile bitse ve
+    SM0'in RX FIFO'su dolu olsa bile komut byte'i sirasinda MISO 0 olmali: FIFO verisi
+    sizmaz, pop olmaz. Sonraki normal RX_READ word'u eksiksiz alir."""
+    log = await setup(dut)
+    word = 0xA5112233
+    q = deque([word])
+    cocotb.start_soon(rx_fifo_model(dut, 0, q))
+
+    await frame(dut, [0x30])                  # sadece komut: rx_byte = 0x30 kalir, pop yok
+    assert int(dut.rx_byte.value) == 0x30
+
+    dut.frame_active.value = 1                # yeni frame basliyor, henuz rx_valid yok
+    await ReadOnly()
+    got = int(dut.tx_byte.value)
+    assert got == 0, f"frame basinda tx_byte = {got:#04x} (FIFO verisi MISO'ya sizdi)"
+    await FallingEdge(dut.clk)
+    dut.frame_active.value = 0
+    for _ in range(3):
+        await FallingEdge(dut.clk)
+
+    assert log["pop"] == [], log["pop"]
+    assert await rx_read(dut, 0, 1) == [word]
+    assert log["pop"] == [0b0001], log["pop"]
