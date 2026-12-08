@@ -20,6 +20,7 @@ command line also uses the assembler, `tools/asm.py`). It is tested with Python 
 |----------|--------|
 | Registers `pc`, `x`, `osr`, `isr`, `pins`, `pindirs` and the delay counter | 2.1 |
 | CLKDIV and PINCTRL fields, OUT and SET pin groups, output enable | 8.2, 8.3, 9.3, 9.4 |
+| EXECCTRL fields and program wrap | 3.8, 9.6 |
 | Fractional clock divider | 3.1 |
 | Execution, delay, stall, enable and disable | 3.2 - 3.6 |
 | All instructions, including reserved opcodes, sources and destinations | 4, 5 |
@@ -35,7 +36,7 @@ models them, see `tools/tests/test_iss_programs.py`).
 
 One call of `step()` is one rising clock edge.
 
-- Host calls made between two `step()` calls (`set_clkdiv`, `set_pinctrl`, `enable`,
+- Host calls made between two `step()` calls (`set_clkdiv`, `set_pinctrl`, `set_execctrl`, `enable`,
   `tx_push`, `rx_pop`, `clear_tx_overflow`, `clear_rx_overflow`) act like a host register
   written before the edge, or a request sampled at the edge: the SM uses the new value on
   the next `step()`.
@@ -66,6 +67,7 @@ sm = Sm()                                   # input_latency=2, output_latency=1
 sm.imem_write(0, prog.words)
 sm.set_clkdiv(1 << 16)                      # one tick per clock
 sm.set_pinctrl((1 << 4) | (1 << 13) | (prog.labels["entry"] << 17))   # TX = pin 0
+sm.set_execctrl(prog.execctrl)              # wrap from the program (0 here: no wrap)
 sm.step(); sm.step()                        # disabled: inputs settle, pc = start_addr
 sm.enable()
 sm.tx_push(0x4B)
@@ -88,7 +90,11 @@ for _ in range(100):
 
 Other methods: `run(cycles, pins)` (pins may be a function of the clock number),
 `reset()` (everything except the instruction memory, isa.md 2.3), and the properties
-`clkdiv` and `pinctrl`, which return the decoded fields.
+`clkdiv`, `pinctrl` and `execctrl`, which return the decoded fields.
+
+`set_execctrl` keeps only bits `[12:0]` (isa.md 9.6). Writing EXECCTRL while the SM is
+enabled is undefined on the chip (isa.md 9.5), so the model raises `IssError` instead of
+guessing a behaviour.
 
 Executing an instruction memory address that was never written raises `IssError`: on
 the chip its content would be undefined.
@@ -96,7 +102,7 @@ the chip its content would be undefined.
 ## Command line
 
 ```
-python tools/iss.py PROGRAM.haay [--clkdiv INT[:FRAC]] [--pinctrl VALUE] [--start LABEL]
+python tools/iss.py PROGRAM.haay [--clkdiv INT[:FRAC]] [--pinctrl VALUE] [--execctrl VALUE] [--start LABEL]
                                  [--tx WORD ...] [--pins VALUE] [--cycles N] [--all]
 ```
 
@@ -104,6 +110,7 @@ python tools/iss.py PROGRAM.haay [--clkdiv INT[:FRAC]] [--pinctrl VALUE] [--star
 |--------|---------|
 | `--clkdiv` | Tick period, `INT` or `INT:FRAC` with `FRAC` in 1/256 clock (default 1) |
 | `--pinctrl` | SMn_PINCTRL value (default 0) |
+| `--execctrl` | SMn_EXECCTRL value (default: from the program's `.wrap_target` and `.wrap`) |
 | `--start` | Label to start from; replaces `start_addr` |
 | `--tx` | Words for the TX FIFO, pushed while it is not full |
 | `--pins` | Constant value of the 16 input pads (default 0) |
@@ -139,11 +146,13 @@ python -m pytest tools/tests
 - `test_iss.py`: one test per rule of isa.md, with the section in each docstring: field
   decoding, clock divider, delay and stall, every instruction and its corner cases, FIFO
   interactions, input and output latency, the reaction time and minimum pulse width of
-  Section 3.7.
+  Section 3.7, and every rule of program wrap (Section 3.8: jumps, delay and stall at the
+  wrap point, `wrap_bottom` above `wrap_top`, one-instruction loops, EXECCTRL fields).
 - `test_iss_programs.py`: the programs in `tools/programs/` run on the model at chip
   level against device models written from the program headers: a UART receiver and
   transmitter (including back-to-back frames at -4.5 % and +3.5 % baud error and a framing
-  error), an SPI mode 0 target, and an I2C target with clock stretching.
+  error), an SPI mode 0 target, and an I2C target with clock stretching. The UART tests
+  also run the wrap versions of both programs.
 - `test_ws2812.py`: the WS2812 LED chain model in `test/common/models/` is tested on its
   own (every timing violation is reported), then `ws2812.haay` runs on the model at chip
   level: colours, exact bit timing across LED boundaries, latch when the host pauses, and

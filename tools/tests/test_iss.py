@@ -12,6 +12,7 @@ bolum numarasi). RTL'e bakilmaz: RTL ile karsilastirma lockstep testinin isi.
   5. Giris / cikis gecikmesi (3.7)
   6. Instruction'lar (5.1 - 5.8), shift yonleri (6), cikis enable (8.3)
   7. Zamanlama: stall + delay suresi (3.5), tepki suresi ve min darbe (3.7)
+  8. Wrap ve EXECCTRL (3.8, 9.5, 9.6)
 """
 
 import pathlib
@@ -292,13 +293,16 @@ def pinctrl(out_base=0, out_count=0, set_base=0, set_count=0, out_shiftdir=0,
             | (jmp_pin << 27) | (in_shiftdir << 31))
 
 
-def make(source, clk=clkdiv(1), input_latency=0, output_latency=1, **pc_fields):
+def make(source, clk=clkdiv(1), input_latency=0, output_latency=1, execctrl=None, **pc_fields):
     """Assembler ile programi yukler, SM'i bir clock kapali tutar ve acar.
-    input_latency=0: pins_in dogrudan SM'in gordugu deger (instruction testleri icin)."""
+    input_latency=0: pins_in dogrudan SM'in gordugu deger (instruction testleri icin).
+    execctrl: verilmezse programin .wrap_target / .wrap'inden (wrap yoksa 0)."""
+    prog = asm.assemble(source)
     sm = Sm(input_latency=input_latency, output_latency=output_latency)
-    sm.imem_write(0, asm.assemble(source).words)
+    sm.imem_write(0, prog.words)
     sm.set_clkdiv(clk)
     sm.set_pinctrl(pinctrl(**pc_fields))
+    sm.set_execctrl(prog.execctrl if execctrl is None else execctrl)
     sm.step()
     sm.enable()
     return sm
@@ -679,3 +683,117 @@ def test_min_pulse_width(P):
         return any(st.pad_out & 1 for st in sm.run(4 * P + 10, pins=0))
     assert all(seen(P, ph) for ph in range(P))
     assert not all(seen(P - 1, ph) for ph in range(P))
+
+
+# ======================================================================
+# 8. Wrap ve EXECCTRL
+# ======================================================================
+def execctrl(bottom, top, en=1):
+    """SMn_EXECCTRL kelimesi, isa.md 9.6'daki alanlardan."""
+    return (en << 12) | (top << 6) | bottom
+
+
+def nop_wrap_sm(word, start=0):
+    """Her adresi NOP olan, EXECCTRL'i verilen, calisan bir SM."""
+    sm = Sm()
+    sm.imem_write(0, [NOP] * iss.IMEM_WORDS)
+    sm.set_clkdiv(clkdiv(1))
+    sm.set_pinctrl(start << 17)
+    sm.set_execctrl(word)
+    sm.step()
+    sm.enable()
+    return sm
+
+
+def test_execctrl_fields_and_reserved_bits():
+    """isa.md 9.6: [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en; sadece [12:0] saklanir."""
+    e = iss.ExecCtrl.decode(execctrl(0x15, 0x2A))
+    assert (e.wrap_bottom, e.wrap_top, e.wrap_en) == (0x15, 0x2A, 1)
+    sm = Sm()
+    sm.set_execctrl(0xFFFF_FFFF)
+    assert sm.execctrl_word == 0x1FFF
+
+
+def test_execctrl_reset_value():
+    """isa.md 3.8, 9.1: EXECCTRL reset'te 0, wrap kapali."""
+    sm = Sm()
+    sm.set_execctrl(execctrl(1, 2))
+    sm.reset()
+    assert sm.execctrl_word == 0 and sm.execctrl.wrap_en == 0
+
+
+def test_execctrl_write_while_enabled_raises():
+    """isa.md 9.5: SM calisirken EXECCTRL yazmanin etkisi tanimsiz; model hata verir."""
+    sm = nop_wrap_sm(0)
+    with pytest.raises(iss.IssError, match="EXECCTRL written while the SM is enabled"):
+        sm.set_execctrl(execctrl(0, 3))
+    sm.enable(False)
+    sm.set_execctrl(execctrl(0, 3))                 # kapaliyken serbest
+
+
+def test_wrap_loop_costs_no_tick():
+    """isa.md 3.8: wrap_top'tan sonra pc = wrap_bottom; N instruction'lik dongu N tick."""
+    sm = nop_wrap_sm(execctrl(2, 5))
+    states = sm.run(10)
+    assert [st.pc for st in states] == [1, 2, 3, 4, 5, 2, 3, 4, 5, 2]
+    assert all(st.executed for st in states)
+
+
+def test_wrap_disabled_ignores_top_and_bottom():
+    """isa.md 3.8: wrap_en = 0 -> pc ISA v1'deki gibi artar."""
+    sm = nop_wrap_sm(execctrl(2, 5, en=0))
+    assert [st.pc for st in sm.run(7)] == [1, 2, 3, 4, 5, 6, 7]
+
+
+def test_wrap_one_instruction_loop():
+    """isa.md 3.8: wrap_top = wrap_bottom tek instruction'lik dongu."""
+    sm = nop_wrap_sm(execctrl(2, 2))
+    assert [st.pc for st in sm.run(5)] == [1, 2, 2, 2, 2]
+
+
+def test_wrap_bottom_above_top():
+    """isa.md 3.8: wrap_bottom > wrap_top olabilir; aradaki adresler atlanir."""
+    sm = nop_wrap_sm(execctrl(4, 1))
+    assert [st.pc for st in sm.run(4)] == [1, 4, 5, 6]
+
+
+WRAP_JMP = """
+        set x, {x}
+.wrap_target
+loop:   in null, 1
+        jmp x--, far        ; wrap_top
+.wrap
+        set pins, 1
+far:    jmp far
+"""
+
+
+def test_wrap_taken_jmp_at_top_goes_to_target():
+    """isa.md 3.8: wrap_top'taki alinan JMP hedefine gider."""
+    sm = make(WRAP_JMP.format(x=1))
+    st = execute(sm, 3)
+    assert (st.pc, st.x) == (4, 0)
+
+
+def test_wrap_untaken_jmp_at_top_goes_to_bottom():
+    """isa.md 3.8: kosulu yanlis JMP wrap_bottom'a devam eder; jmp x-- x'i yine azaltir."""
+    sm = make(WRAP_JMP.format(x=0))
+    st = execute(sm, 3)
+    assert (st.pc, st.x) == (1, 0xFFFF_FFFF)
+
+
+def test_wrap_top_with_delay():
+    """isa.md 3.8: pc, wrap_top execute olurken wrap_bottom olur; delay sonra islenir."""
+    sm = make(".wrap_target\n in null, 1\n set x, 1 [3]\n.wrap")
+    states = sm.run(11)
+    assert (states[1].pc, states[1].delay) == (0, 3)
+    assert [i + 1 for i, st in enumerate(states) if st.executed] == [1, 2, 6, 7, 11]
+
+
+def test_wrap_top_stalls_as_usual():
+    """isa.md 3.8: wrap_top'taki WAIT stall eder, pc degismez; seviye gelince wrap_bottom."""
+    sm = make(".wrap_target\n set x, 1\n wait 1 gpio 3\n.wrap")
+    states = sm.run(6, pins=0)
+    assert all(st.pc == 1 for st in states[1:]) and all(st.stalled for st in states[1:])
+    st = sm.step(1 << 3)
+    assert st.executed and st.pc == 0

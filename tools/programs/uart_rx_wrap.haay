@@ -1,0 +1,35 @@
+; uart_rx_wrap.haay - UART receiver with wrap: 8N1, LSB first, 16 ticks per bit
+;
+; Same timing as uart_rx.haay (docs/isa.md, Section 10.5). There, a 'jmp top' after the
+; push would cost one tick that back-to-back frames cannot spare, so the first three
+; instructions are copied after the push. With wrap the SM continues at 'top' without
+; a tick in between: 10 words instead of 13.
+;
+; Configuration (PINCTRL):
+;   in_base  = RX pin      (wait and in refer to this pin)
+;   jmp_pin  = RX pin      (stop bit check)
+;   in_shiftdir = 0        (shift right: the byte ends up in ISR[31:24])
+;   OUT and SET groups unused (out_count = 0, set_count = 0)
+; EXECCTRL: from the assembler (wrap_bottom = top, wrap_top = the push).
+; CLKDIV: clk / (16 * baud). Example: 115200 baud at 40 MHz -> 21 + 180/256.
+; Host: RX_READ, one word per byte; byte = word >> 24.
+; If the stop bit is 0 (framing error), the byte is dropped and the program
+; waits for the line to return to idle.
+
+.define RX 0                    ; relative pin: in_base
+
+.wrap_target
+top:
+        wait 0 pin RX           ; falling edge of the start bit
+        set x, 6 [15]           ; loop runs 7 times: bits 0..6
+        jmp bitloop [6]         ; padding up to the middle of bit 0
+bitloop:
+        in pins, 1              ; sample in the middle of the bit
+        jmp x--, bitloop [14]   ; one iteration = 16 ticks = 1 bit
+        in pins, 1 [13]         ; bit 7: the shorter delay moves the stop check earlier
+        jmp pin, good           ; stop bit 1 -> valid frame
+        wait 1 pin RX           ; framing error: wait until the line is idle
+        jmp top                 ;   and drop the byte
+good:
+        push noblock            ; byte -> RX FIFO, then back to 'top'
+.wrap

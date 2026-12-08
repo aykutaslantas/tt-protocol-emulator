@@ -1,0 +1,32 @@
+; uart_tx_wrap.haay - UART transmitter with wrap: 8N1, LSB first, 8 ticks per bit
+;
+; Same waveform as uart_tx.haay. The closing 'jmp loop' is replaced by the wrap point
+; (docs/isa.md, Section 3.8): after the stop bit the SM continues at 'loop' directly.
+;
+; Configuration (PINCTRL):
+;   OUT group = SET group = TX pin    (out_count = 1, set_count = 1)
+;   out_shiftdir = 0                  (shift right: LSB first)
+;   start_addr   = entry              (the prologue runs first)
+; EXECCTRL: from the assembler (wrap_bottom = loop, wrap_top = the stop bit).
+; CLKDIV: clk / (8 * baud). Example: 115200 baud at 40 MHz -> 43 + 103/256.
+; Host: TX_BYTES, one byte per word; the byte lands in bits [7:0].
+
+start:
+        set pins, 1             ; idle line is high
+.wrap_target
+loop:
+        pull block              ; next byte (waits while the FIFO is empty)
+        set pins, 0 [6]         ; start bit
+        set x, 7                ; 8 data bits
+bitloop:
+        out pins, 1 [6]         ; data bit
+        jmp x--, bitloop
+        set pins, 1 [7]         ; stop bit, then back to 'loop'
+.wrap
+
+; Entry point, after the wrap point: reached only through start_addr.
+; pindirs is 0 after reset: set the line value to 1 first, then start driving.
+entry:
+        set pins, 1
+        set pindirs, 1
+        jmp start

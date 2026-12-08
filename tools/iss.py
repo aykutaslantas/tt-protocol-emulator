@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-iss.py - Protocol Emulator instruction set simulator (ISA v1, docs/isa.md).
+iss.py - Protocol Emulator instruction set simulator (ISA v1 + wrap, docs/isa.md).
 
 Tek bir SM'in clock-accurate modeli: bir step() cagrisi = bir clock (yukselen kenar).
 
@@ -15,6 +15,7 @@ Kutuphane olarak:
     sm.imem_write(0, words)            # program (assembler ciktisi)
     sm.set_clkdiv(0x0001_0000)         # SMn_CLKDIV
     sm.set_pinctrl(0x0000_2000)        # SMn_PINCTRL
+    sm.set_execctrl(prog.execctrl)     # SMn_EXECCTRL (wrap; SM kapaliyken)
     sm.enable()
     st = sm.step(pins=0x0001)          # 1 clock; pad'deki giris pinleri
     st.pc, st.x, st.pins, st.pad_out   # kenardan sonraki state
@@ -50,7 +51,7 @@ class IssError(Exception):
 
 
 # ======================================================================
-# Konfigurasyon alanlari (isa.md 9.3, 9.4)
+# Konfigurasyon alanlari (isa.md 9.3, 9.4, 9.6)
 # ======================================================================
 @dataclass(frozen=True)
 class ClkDiv:
@@ -93,6 +94,21 @@ class PinCtrl:
     @property
     def set_mask(self):
         return _group_mask(self.set_base, self.set_count)
+
+
+@dataclass(frozen=True)
+class ExecCtrl:
+    wrap_bottom: int     # [5:0]
+    wrap_top: int        # [11:6]
+    wrap_en: int         # [12]    0: ISA v1 davranisi
+
+    STORED = 0x1FFF      # sadece [12:0] saklanir, [31:13] rezerve: okumada 0 (isa.md 9.6)
+
+    @classmethod
+    def decode(cls, word):
+        return cls(wrap_bottom=word & 0x3F,
+                   wrap_top=(word >> 6) & 0x3F,
+                   wrap_en=(word >> 12) & 0x1)
 
 
 def _group_mask(base, count):
@@ -223,6 +239,7 @@ class Sm:
         self.rx = Fifo()
         self.clkdiv_word = 0
         self.pinctrl_word = 0
+        self.execctrl_word = 0                  # wrap_en = 0 (isa.md 3.8, 9.1)
         self.en = False
         # Giris senkronizer'i RTL'de reset'siz; model deterministik olsun diye 0.
         self._sync = deque([0] * self.input_latency)
@@ -255,6 +272,13 @@ class Sm:
     def set_pinctrl(self, word):
         self.pinctrl_word = word & MASK32
 
+    def set_execctrl(self, word):
+        """SMn_EXECCTRL. SM calisirken yazmanin etkisi tanimsiz (isa.md 9.5): model
+        bunu calistirmaz, hata verir."""
+        if self.en:
+            raise IssError("EXECCTRL written while the SM is enabled (undefined, isa.md 9.5)")
+        self.execctrl_word = word & ExecCtrl.STORED
+
     def enable(self, on=True):
         self.en = bool(on)
 
@@ -265,6 +289,10 @@ class Sm:
     @property
     def pinctrl(self):
         return PinCtrl.decode(self.pinctrl_word)
+
+    @property
+    def execctrl(self):
+        return ExecCtrl.decode(self.execctrl_word)
 
     def tx_push(self, word):
         """Host -> TX FIFO, bir sonraki kenarda (clock basina en fazla bir kelime)."""
@@ -294,6 +322,7 @@ class Sm:
     def step(self, pins=0):
         cfg_div = self.clkdiv
         cfg_pin = self.pinctrl
+        cfg_exec = self.execctrl
         pins_in = self._input(pins & MASK16)
 
         # Cikis register'i kenardan ONCEKI SM degerlerini yakalar (isa.md 3.7)
@@ -319,7 +348,7 @@ class Sm:
                         stalled = True       # isa.md 3.4: hicbir sey degismez
                     else:
                         executed = True
-                        tx_pop, rx_push = self._execute(instr, cfg_pin, pins_in)
+                        tx_pop, rx_push = self._execute(instr, cfg_pin, cfg_exec, pins_in)
 
         # FIFO'lar ayni kenarda (isa.md 7.1)
         h = self._host
@@ -403,13 +432,17 @@ class Sm:
             return self.rx.full if is_push else self.tx.empty
         return False
 
-    def _execute(self, instr, cfg_pin, pins_in):
+    def _execute(self, instr, cfg_pin, cfg_exec, pins_in):
         """Instruction'in butun etkileri bu kenarda, birlikte (isa.md 3.2).
         Donus: (tx_pop, rx_push); rx_push None ya da RX FIFO'ya itilen kelime."""
         opcode = (instr >> 12) & 0xF
         operand = instr & 0xFF
         self.delay = (instr >> 8) & 0xF              # isa.md 3.3
-        next_pc = (self.pc + 1) % IMEM_WORDS         # isa.md 5: varsayilan
+        if cfg_exec.wrap_en and self.pc == cfg_exec.wrap_top:
+            next_pc = cfg_exec.wrap_bottom           # isa.md 3.8: wrap noktasi
+        else:
+            next_pc = (self.pc + 1) % IMEM_WORDS     # isa.md 5: varsayilan
+        # Alinan bir JMP her iki durumda da next_pc'yi ezer (isa.md 3.8, 5.1)
         tx_pop, rx_push = False, None
 
         if opcode == OP_JMP:                         # isa.md 5.1
@@ -518,13 +551,15 @@ def main(argv=None):
 
     p = argparse.ArgumentParser(
         prog="iss.py",
-        description="Protocol Emulator instruction set simulator (ISA v1): runs one SM "
+        description="Protocol Emulator instruction set simulator (ISA v1 + wrap): runs one SM "
                     "and prints a clock-by-clock trace.")
     p.add_argument("source", help=".haay source file")
     p.add_argument("--clkdiv", type=_parse_clkdiv, default=_parse_clkdiv("1"),
                    help="tick period as INT or INT:FRAC (FRAC in 1/256 clock), default 1")
     p.add_argument("--pinctrl", type=lambda s: int(s, 0), default=0,
                    help="SMn_PINCTRL value (default 0)")
+    p.add_argument("--execctrl", type=lambda s: int(s, 0), default=None,
+                   help="SMn_EXECCTRL value (default: from the program's .wrap_target / .wrap)")
     p.add_argument("--start", help="label to start from (overrides start_addr in --pinctrl)")
     p.add_argument("--tx", type=lambda s: int(s, 0), nargs="*", default=[],
                    help="words for the TX FIFO, pushed while it is not full")
@@ -551,6 +586,7 @@ def main(argv=None):
     sm.imem_write(0, prog.words)
     sm.set_clkdiv(args.clkdiv)
     sm.set_pinctrl(pinctrl)
+    sm.set_execctrl(prog.execctrl if args.execctrl is None else args.execctrl)
     sm.step(args.pins)
     sm.step(args.pins)                   # giris senkronizer'i dolsun
     sm.enable()

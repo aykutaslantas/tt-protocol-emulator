@@ -28,11 +28,11 @@ Output formats:
 
 | Format | Content | Use |
 |--------|---------|-----|
-| `list` | Address, machine word and source line for every instruction, then the size | Reading and reviewing a program |
+| `list` | Address, machine word and source line for every instruction, then the size and, if the program uses wrap, the EXECCTRL value | Reading and reviewing a program |
 | `hex` | One 4-digit hex word per line | Other tools, `--disasm` |
 | `py` | A Python list of words | Test benches |
 | `frame` | The complete IMEM_WRITE SPI frame as hex bytes: `01 BASE hi lo hi lo ...` | Sending the program from any SPI host |
-| `module` | A Python module with `BASE`, `WORDS` and `LABELS` | Importing on the RP2350 (MicroPython) |
+| `module` | A Python module with `BASE`, `WORDS`, `LABELS` and `EXECCTRL` | Importing on the RP2350 (MicroPython) |
 
 Example:
 
@@ -53,6 +53,7 @@ from asm import assemble_file
 prog = assemble_file("tools/programs/uart_tx.haay", base=0)
 prog.words            # [0x7001, 0x4040, ...]
 prog.labels["entry"]  # 8: the value for start_addr in PINCTRL
+prog.execctrl         # the value for SMn_EXECCTRL (0: the program does not use wrap)
 prog.imem_frame()     # bytes of the IMEM_WRITE frame
 ```
 
@@ -104,6 +105,31 @@ moved by `--base`. Use labels unless an absolute address is intended.
 |-----------|---------|
 | `.define NAME value` | Defines a constant. It can be used wherever a number is expected: values, bit counts, pin indices, delays. The value is a number or an earlier constant. |
 | `.word value` | Emits a raw 16-bit word. The disassembler uses it for words that are not valid instructions. |
+| `.wrap_target` | The next instruction is `wrap_bottom`, the address the SM continues from after the wrap point. |
+| `.wrap` | The previous instruction is `wrap_top`, the wrap point. |
+
+### Wrap
+
+`.wrap_target` and `.wrap` set the program wrap of [isa.md](isa.md) Section 3.8: after the
+instruction before `.wrap` executes without a taken jump, the SM continues at the
+instruction after `.wrap_target`, without spending a tick. The directives emit no words;
+the assembler turns them into the value of SMn_EXECCTRL (`prog.execctrl`, Section 9.6),
+which the host writes while the SM is disabled.
+
+```
+.wrap_target
+loop:   pull block
+        out pins, 8
+        set pins, 0 [3]     ; wrap point: continue at 'loop'
+.wrap
+```
+
+- If only `.wrap` is given, `wrap_bottom` is the first instruction of the program. If only
+  `.wrap_target` is given, `wrap_top` is the last instruction.
+- Each directive may appear once. Like labels, the addresses move with `--base`.
+- `.wrap_target` may come after `.wrap` (`wrap_bottom` greater than `wrap_top`), and both
+  may enclose a single instruction (a one-instruction loop).
+- A program without the directives has `prog.execctrl == 0`: wrap disabled, as in ISA v1.
 
 ## Checks
 
@@ -121,7 +147,9 @@ The exit status is 1 on an error, so the assembler can be used in scripts and bu
 It rejects, among others: unknown instructions, keywords and directives; undefined or
 duplicate labels and constants; a delay above 15; a bit count outside 1..32; a `set` value
 above 31; a pin index above 15; a jump target outside 0..63; and a program that does not
-fit into the 64-word instruction memory at the given base.
+fit into the 64-word instruction memory at the given base. For wrap it rejects a `.wrap`
+before the first instruction, a `.wrap_target` after the last one, and a directive that
+appears twice.
 
 ## Disassembler
 
@@ -144,9 +172,12 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `ws2812.haay` | WS2812 LED chain driver, 889 kHz, 24 bits per LED | 14 |
 | `onewire.haay` | 1-Wire master, standard speed: reset/presence, byte write and read | 25 |
 | `cec.haay` | HDMI-CEC initiator: start bit, data blocks with EOM and ACK | 20 |
+| `uart_tx_wrap.haay` | `uart_tx.haay` with wrap instead of the closing `jmp` (one tick less per byte) | 10 |
+| `uart_rx_wrap.haay` | `uart_rx.haay` with wrap instead of the copied loop start ([isa.md](isa.md) Section 10.5) | 10 |
 
 The UART, SPI and I2C programs produce exactly the machine code used by the RTL tests in
-`test/`, so every one of them is verified in simulation. All programs also run on the
+`test/`, so every one of them is verified in simulation; the two wrap programs produce the
+words and EXECCTRL values of the UART v2 programs in `test/common/protoemu.py`. All programs also run on the
 instruction set simulator against device models ([iss.md](iss.md)).
 
 ## Tests
@@ -158,7 +189,10 @@ python -m pytest tools/tests
 The tests check that:
 
 - every example program assembles to the words used by the RTL tests, also when relocated;
-- the encoding example and the UART receiver table in [isa.md](isa.md) match the assembler;
+- `.wrap_target` and `.wrap` give the right EXECCTRL value, including the defaults, `--base`
+  and the error cases, and do not change the machine code;
+- the encoding example, the UART receiver table and its wrap version in [isa.md](isa.md)
+  match the assembler;
 - every instruction form produces the same word as the reference encoders in
   `test/common/protoemu.py`;
 - all 65536 words round-trip through the disassembler, and the number of valid encodings
