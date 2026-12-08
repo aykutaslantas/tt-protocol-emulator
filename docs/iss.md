@@ -159,8 +159,10 @@ python -m pytest tools/tests
   detection of a host underrun. The RTL tests in `test/core/test_ws2812.py` use the same
   device model.
 - `test_onewire.py`: the same for the 1-Wire target model (presence, ROM and scratchpad
-  commands with CRC8, master timing checks) and `onewire.haay`. RTL tests:
-  `test/core/test_onewire.py`.
+  commands with CRC8, master timing checks) and `onewire.haay`, also with a worst-case
+  target that holds a 0 bit for only 15 us. The program samples at 13 us; the shortest
+  hold it still reads is 12.925 us, which gives the 2 us margin. RTL tests:
+  `test/core/test_onewire.py` (with the 2-clock input synchronizer for the worst case).
 - `test_cec.py`: the same for the HDMI-CEC follower model (message decoding, ACK for
   directly addressed and broadcast messages, initiator timing checks) and `cec.haay`,
   including a lost arbitration seen by the host. RTL tests: `test/core/test_cec.py`.
