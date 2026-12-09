@@ -18,7 +18,7 @@ from cocotb.triggers import ClockCycles, FallingEdge, Timer
 from protoemu import (JMP, SET_PINDIRS, UART_RX_PROG, pack_clkdiv, pack_pinctrl_v1,
                       uart_receive, uart_rx_v2, uart_tx_v2_with_oe, uart_tx_with_oe)
 from host import (ProtoEmuHost, REG_CTRL, REG_STATUS, REG_CLKDIV, REG_PINCTRL,
-                  rx_empty, rx_overflow)
+                  rx_empty, rx_overflow, tx_full)
 
 CLK_HZ = 40_000_000
 BAUD = 115_200
@@ -212,3 +212,191 @@ async def test_uart_loopback_v2_via_spi(dut):
     got = bytes(w >> 24 for w in words)                     # byte ISR[31:24]'te
     dut._log.info(f"v2 RX_READ: {[hex(w) for w in words]} -> {got!r}")
     assert got == msg
+
+
+# ======================================================================
+# SPI ve I2C, uctan uca: program ve komutlar SPI host'tan, cihaz pinlerde
+# ======================================================================
+from models.i2c_eeprom import I2CMonitor, I2CSlave                      # noqa: E402
+from models.spi_flash import SPISlave                                   # noqa: E402
+from protoemu import (I2C_PROG, SPI_PROG, i2c_pinctrl, i2c_read,         # noqa: E402
+                      i2c_result, i2c_start, i2c_stop, i2c_write, spi_init,
+                      spi_pinctrl, spi_xfer)
+
+
+async def transact(host, sm, words, n_rx, max_polls=4000):
+    """TX kelimelerini gonder, RX'ten n_rx word oku; ikisi ic ice.
+    TX FIFO 4 word tutar: kelime ancak tx_full = 0 iken gonderilir (yoksa overflow).
+    SPI ve I2C programlari 'push block' kullanir: host okumazsa SM 4 sonuctan sonra
+    durur ve TX'i de bosaltmaz. Bu yuzden her STATUS okumasindan sonra once RX'e bakilir."""
+    words = list(words)
+    rx = []
+    for _ in range(max_polls):
+        if not words and len(rx) >= n_rx:
+            return rx
+        status = await host.reg_read(REG_STATUS)
+        assert not rx_overflow(status, sm), f"RX overflow, STATUS = {status:#07x}"
+        if len(rx) < n_rx and not rx_empty(status, sm):
+            rx += await host.rx_read(sm, 1)
+        elif words and not tx_full(status, sm):
+            await host.tx_words(sm, [words.pop(0)])
+    raise AssertionError(f"transact bitmedi: {len(words)} kelime gonderilmedi, "
+                         f"{len(rx)}/{n_rx} sonuc okundu")
+
+
+# SPI pinleri. MISO bir uio pininde: ui_in'i host modeli (ProtoEmuHost) surer,
+# MISO orada olsaydi iki model ayni portu yazardi.
+SPI_MOSI, SPI_SCK, SPI_CS, SPI_MISO = 0, 8, 9, 10     # uo_out[0], uio[0], uio[1], uio[2]
+
+
+async def spi_pads(dut, slave, stats):
+    """Kartin SPI tarafi: CS'de pull-up (surulmezken 1), SCK surulmezken 0.
+    MOSI uo_out[0]: uo_out pinleri surulmezken 0 verir. Her cycle mode 0 kurallarini
+    denetler ve slave'in MISO bitini uio_in'e verir."""
+    prev = (1, 0, 0)                                   # cs, sck, mosi
+    while True:
+        oe, uo = int(dut.uio_oe.value), int(dut.uio_out.value)
+
+        def uio(p, idle):
+            b = p - 8
+            return (uo >> b) & 1 if (oe >> b) & 1 else idle
+
+        cs, sck = uio(SPI_CS, 1), uio(SPI_SCK, 0)
+        mosi = (int(dut.uo_out.value) >> SPI_MOSI) & 1
+        pcs, psck, pmosi = prev
+        if sck and not psck and not cs:
+            assert mosi == pmosi, "mode 0 ihlali: MOSI, SCK yukselirken degisti"
+            stats["edges"] += 1
+        if cs != pcs:
+            assert not sck, "mode 0 ihlali: CS kenarinda SCK 1"
+        prev = (cs, sck, mosi)
+        dut.uio_in.value = slave.miso << (SPI_MISO - 8)
+        slave.step(cs, sck, mosi)
+        await FallingEdge(dut.clk)
+
+
+async def run_spi_system(dut, data_words, n_rx, slave, clkdiv):
+    """SPI master programini SPI host uzerinden SM0'a yukle ve kostur."""
+    host = await start(dut)
+    stats = {"edges": 0}
+    cocotb.start_soon(spi_pads(dut, slave, stats))
+    await host.imem_write(0, SPI_PROG)
+    await host.reg_write(REG_CLKDIV(0), pack_clkdiv(clkdiv))
+    await host.reg_write(REG_PINCTRL(0), spi_pinctrl(SPI_MOSI, SPI_SCK, SPI_MISO))
+    await host.reg_write(REG_CTRL, 0b0001)
+    rx = await transact(host, 0, [spi_init()] + data_words, n_rx)
+    await ClockCycles(dut.clk, 100 * clkdiv)           # son byte'tan sonra CS kalksin
+    return [w & 0xFF for w in rx], stats
+
+
+@cocotb.test()
+async def test_spi_flash_via_spi(dut):
+    """SPI master, tam sistem: flash'a 2 byte yaz (0x02), ayri bir CS penceresinde
+    geri oku (0x03). Program, config ve veri SPI host'tan; flash uio pinlerinde."""
+    slave = SPISlave()
+    words = spi_xfer([0x02, 0x10, 0xDE, 0xAD]) + spi_xfer([0x03, 0x10, 0x00, 0x00])
+    rx, stats = await run_spi_system(dut, words, 8, slave, clkdiv=2)
+    dut._log.info(f"MISO: {[hex(b) for b in rx]}  CS pencereleri: {slave.transactions}")
+    assert slave.transactions == [[0x02, 0x10, 0xDE, 0xAD], [0x03, 0x10, 0x00, 0x00]]
+    assert bytes(slave.mem[0x10:0x12]) == b"\xde\xad"
+    assert rx[6:8] == [0xDE, 0xAD], [hex(b) for b in rx]
+    assert stats["edges"] == 64, f"SCK kenari {stats['edges']} != 8 byte x 8"
+
+
+@cocotb.test()
+async def test_spi_max_speed_via_spi(dut):
+    """clkdiv 1 (6.67 MHz SCK), tam sistem. Core testinden farki: MISO cipe
+    2-flop synchronizer uzerinden girer ve SCK cikisi registered; MISO'nun dogru
+    kenarda orneklendigini bu gecikmelerle birlikte gosterir."""
+    slave = SPISlave()
+    slave.mem[0x40:0x44] = bytes([0x12, 0x34, 0x56, 0x78])
+    rx, stats = await run_spi_system(dut, spi_xfer([0x03, 0x40, 0, 0, 0, 0]), 6, slave,
+                                     clkdiv=1)
+    assert rx[2:] == [0x12, 0x34, 0x56, 0x78], [hex(b) for b in rx]
+    assert slave.transactions == [[0x03, 0x40, 0, 0, 0, 0]], slave.transactions
+    assert stats["edges"] == 48
+
+
+# I2C pinleri: open drain icin okunabilir (uio) pinler
+I2C_SDA, I2C_SCL = 8, 9                                # uio[0], uio[1]
+I2C_W, I2C_R = 0x50 << 1, (0x50 << 1) | 1              # 0xA0, 0xA1
+
+
+async def i2c_pads(dut, slave, mon):
+    """Open drain hat: cip (uio_oe = 1, uio_out = 0) ya da slave cekiyorsa 0,
+    kimse cekmiyorsa pull-up ile 1. Cip bir hatti 1'e surerse hata."""
+    bs, bc = I2C_SDA - 8, I2C_SCL - 8
+    while True:
+        oe, uo = int(dut.uio_oe.value), int(dut.uio_out.value)
+        for b in (bs, bc):
+            assert not ((oe >> b) & 1 and (uo >> b) & 1), \
+                f"uio[{b}] 1'e suruluyor: open drain ihlali"
+        if not (oe >> bc) & 1 and slave.scl_low:
+            slave.held += 1                            # stretching SM'i gercekten bekletiyor
+        sda = 0 if (oe >> bs) & 1 or slave.sda_low else 1
+        scl = 0 if (oe >> bc) & 1 or slave.scl_low else 1
+        dut.uio_in.value = (sda << bs) | (scl << bc)
+        mon.step(scl, sda)
+        slave.step(scl, sda)
+        await FallingEdge(dut.clk)
+
+
+async def run_i2c_system(dut, words, n_rx, slave, clkdiv=4):
+    """I2C master programini SPI host uzerinden SM0'a yukle ve kostur."""
+    host = await start(dut)
+    mon = I2CMonitor()
+    cocotb.start_soon(i2c_pads(dut, slave, mon))
+    await host.imem_write(0, I2C_PROG)
+    await host.reg_write(REG_CLKDIV(0), pack_clkdiv(clkdiv))
+    await host.reg_write(REG_PINCTRL(0), i2c_pinctrl(I2C_SDA))
+    await host.reg_write(REG_CTRL, 0b0001)
+    rx = await transact(host, 0, words, n_rx)
+    await ClockCycles(dut.clk, 400 * clkdiv)           # son STOP tamamlansin
+    return [i2c_result(w) for w in rx], mon.log
+
+
+@cocotb.test()
+async def test_i2c_eeprom_via_spi(dut):
+    """I2C master, tam sistem: EEPROM'a 2 byte yaz, repeated START ile geri oku
+    (ilk okumada ACK, ikincide NACK)."""
+    slave = I2CSlave()
+    W, R = I2C_W, I2C_R
+    words = [i2c_start(), i2c_write(W), i2c_write(0x10), i2c_write(0x42), i2c_write(0x43),
+             i2c_stop(),
+             i2c_start(), i2c_write(W), i2c_write(0x10),
+             i2c_start(), i2c_write(R), i2c_read(ack=True), i2c_read(ack=False),
+             i2c_stop()]
+    res, log = await run_i2c_system(dut, words, 9, slave)
+    dut._log.info(f"RX: {[(hex(d), a) for d, a in res]}  bus: {log}")
+    for (data, ack), b in zip(res[:7], [W, 0x10, 0x42, 0x43, W, 0x10, R]):
+        assert ack == 0, f"{b:#04x} icin ACK bekleniyordu"
+        assert data == b, f"SDA geri okuma {data:#04x} != {b:#04x}"
+    assert bytes(slave.mem[0x10:0x12]) == b"\x42\x43"
+    assert res[7] == (0x42, 0), f"1. okuma {res[7]}"
+    assert res[8] == (0x43, 1), f"2. okuma {res[8]}"
+    assert log == ["S", (W, 0), (0x10, 0), (0x42, 0), (0x43, 0), "P",
+                   "S", (W, 0), (0x10, 0),
+                   "S", (R, 0), (0x42, 0), (0x43, 1), "P"], log
+
+
+@cocotb.test()
+async def test_i2c_stretch_nack_via_spi(dut):
+    """I2C, tam sistem: olmayan adrese NACK, sonra her byte'tan sonra SCL'yi 200 cycle
+    tutan slave ile yazma ve okuma. SCL, synchronizer uzerinden okunur."""
+    slave = I2CSlave(stretch=200)
+    W, R = I2C_W, I2C_R
+    words = [i2c_start(), i2c_write(0xB0), i2c_stop(),
+             i2c_start(), i2c_write(W), i2c_write(0x20), i2c_write(0x5A), i2c_stop(),
+             i2c_start(), i2c_write(W), i2c_write(0x20),
+             i2c_start(), i2c_write(R), i2c_read(ack=False), i2c_stop()]
+    res, log = await run_i2c_system(dut, words, 8, slave)
+    dut._log.info(f"stretching: {slave.stretches} kez, SM {slave.held} cycle bekledi")
+    assert res[0] == (0xB0, 1), f"olmayan adres: {res[0]}"
+    assert slave.stretches >= 7, f"stretch sayisi {slave.stretches}"
+    assert slave.held > 0, "SM, slave SCL'yi tutarken hic beklemedi"
+    assert slave.mem[0x20] == 0x5A
+    assert res[7] == (0x5A, 1), res[7]
+    assert log == ["S", (0xB0, 1), "P",
+                   "S", (W, 0), (0x20, 0), (0x5A, 0), "P",
+                   "S", (W, 0), (0x20, 0),
+                   "S", (R, 0), (0x5A, 1), "P"], log
