@@ -88,7 +88,7 @@ The syntax follows Section 5 of [isa.md](isa.md):
 |-------------|-------|
 | `jmp` | `jmp target`, `jmp x--, target`, `jmp !x, target`, `jmp pin, target` |
 | `wait` | `wait 0\|1 pin index` (relative to `in_base`), `wait 0\|1 gpio index` (absolute pin) |
-| `in` | `in pins, n`, `in x, n`, `in null, n` (n = 1..32) |
+| `in` | `in pins, n`, `in x, n`, `in cnt, n`, `in null, n` (n = 1..32) |
 | `out` | `out pins, n`, `out x, n`, `out pindirs, n` (n = 1..32) |
 | `pull` | `pull`, `pull block`, `pull noblock` |
 | `push` | `push`, `push block`, `push noblock` |

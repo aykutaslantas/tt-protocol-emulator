@@ -39,7 +39,7 @@ OP_JMP, OP_WAIT, OP_IN, OP_OUT, OP_PULLPUSH, OP_SET = 0x0, 0x1, 0x2, 0x3, 0x4, 0
 
 JMP_COND = {"x--": 0b01, "!x": 0b10, "pin": 0b11}        # 00: kosulsuz (anahtar kelime yok)
 WAIT_SRC = {"gpio": 0b00, "pin": 0b01}                    # 1x: rezerve
-IN_SRC = {"pins": 0b000, "x": 0b001, "null": 0b011}       # digerleri rezerve
+IN_SRC = {"pins": 0b000, "x": 0b001, "cnt": 0b010, "null": 0b011}   # digerleri rezerve
 OUT_DEST = {"pins": 0b000, "x": 0b001, "pindirs": 0b100}  # digerleri rezerve
 SET_DEST = OUT_DEST
 BLOCKING = {"block": 1, "noblock": 0}

@@ -111,6 +111,8 @@ def test_isa_uart_rx_table():
     ("in pins, 1", pe.IN_PINS(1)),
     ("in x, 32", pe.IN_X(0)),
     ("in null, 7 [2]", pe.IN_NULL(7, d=2)),
+    ("in cnt, 24", 0x2000 | (0b010 << 5) | 24),     # protoemu.py'de encoder yok
+    ("in cnt, 32 [1]", 0x2140),
     ("out pins, 8", pe.OUT_PINS(8)),
     ("out x, 1", pe.OUT_X(1)),
     ("out pindirs, 32 [9]", pe.OUT_PINDIRS(0, d=9)),
@@ -171,10 +173,10 @@ def test_every_word_round_trips():
 
 def test_valid_encoding_count():
     """Gecerli kelime sayisi, docs/isa.md'deki alanlardan hesaplanan sayiya esit:
-    JMP 4*64, WAIT 2*2*16, IN/OUT/SET 3*32, PULL/PUSH 4; hepsi 16 delay ile."""
-    expected = 16 * (4 * 64 + 2 * 2 * 16 + 3 * 32 * 3 + 4)
+    JMP 4*64, WAIT 2*2*16, IN 4*32, OUT/SET 3*32, PULL/PUSH 4; hepsi 16 delay ile."""
+    expected = 16 * (4 * 64 + 2 * 2 * 16 + 4 * 32 + 3 * 32 * 2 + 4)
     valid = sum(1 for w in range(1 << 16) if not asm.disassemble(w).startswith(".word"))
-    assert valid == expected == 9792
+    assert valid == expected == 10304
 
 
 @pytest.mark.parametrize("word, text", [
@@ -187,7 +189,8 @@ def test_valid_encoding_count():
     (0x5000, ".word 0x5000"),       # rezerve opcode
     (0x1040, ".word 0x1040"),       # WAIT kaynak 1x: rezerve
     (0x1010, ".word 0x1010"),       # WAIT bit 4 kullanilmiyor
-    (0x2040, ".word 0x2040"),       # IN kaynak 010: rezerve
+    (0x2040, "in cnt, 32"),
+    (0x2080, ".word 0x2080"),       # IN kaynak 100: rezerve
     (0x4001, ".word 0x4001"),       # PULL [5:0] kullanilmiyor
 ])
 def test_disassemble_text(word, text):
