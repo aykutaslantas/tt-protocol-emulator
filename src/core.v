@@ -67,6 +67,15 @@ module core #(
   wire [NSM*16-1:0] sm_pins;
   wire [NSM*16-1:0] sm_oes;
 
+  // Ortak cycle sayaci (IN kaynagi 010): reset'ten beri gecen clock sayisi, 24 bitte
+  // sarar (40 MHz'de 0.42 s). Butun SM'ler ayni degeri gorur: SM'ler arasi olaylar
+  // ayni zaman ekseninde olculur. sm_en'den bagimsiz calisir.
+  reg [23:0] cycle_cnt;
+  always @(posedge clk) begin
+    if (!rst_n) cycle_cnt <= 24'd0;
+    else        cycle_cnt <= cycle_cnt + 24'd1;
+  end
+
   // ---------------------------------------------------------------
   // Paylasilan instruction memory
   // ---------------------------------------------------------------
@@ -166,6 +175,7 @@ module core #(
           .side_pindir (execctrl[19]),
           .side_opt    (execctrl[20]),
           .release_on_disable(execctrl[21]),
+          .cycle_cnt   (cycle_cnt),
           .pc_o        (),                    // sadece gozlem icin, core'da kullanilmiyor
           .imem_addr   (pcs[i*AW +: AW]),     // prefetch: bir sonraki instruction'in adresi
           .instr       (instrs[i*16 +: 16]),

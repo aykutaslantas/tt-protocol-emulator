@@ -7,7 +7,8 @@
  *             [5:0] adres
  *   0x1 WAIT  [7] beklenen seviye, [6:5] kaynak: 00 mutlak pin, 01 in_base'e gore
  *             [3:0] pin no. Kosul saglanana kadar stall.
- *   0x2 IN    [7:5] kaynak: 000 pinler (in_base'ten), 001 x, 011 sifirlar
+ *   0x2 IN    [7:5] kaynak: 000 pinler (in_base'ten), 001 x, 010 cycle sayaci,
+ *             011 sifirlar
  *             [4:0] bit sayisi (0 = 32). Bitler ISR'a kayar.
  *   0x3 OUT   [7:5] hedef: 000 pinler, 001 x, 100 pindirs; [4:0] bit sayisi (0 = 32)
  *   0x4 PULL  [7]=0, [6] block: TX FIFO -> OSR (bos ve block=0 ise OSR <= x)
@@ -80,6 +81,7 @@ module sm (
     input  wire        side_pindir,   // 1: side bitleri pindirs'e yazilir
     input  wire        side_opt,      // 1: en ustteki side biti instruction basina enable
     input  wire        release_on_disable, // 1: en=0 iken hicbir pin surulmez
+    input  wire [23:0] cycle_cnt,     // core'daki ortak sayac: reset'ten beri clock (IN 010)
 
     // Instruction memory
     output wire [5:0]  pc_o,          // o anki PC (gozlem/test icin)
@@ -238,6 +240,7 @@ module sm (
     case (dest)
       3'b000:  in_src = {16'd0, pins_in >> in_base};   // in_base'ten itibaren pinler
       3'b001:  in_src = x;
+      3'b010:  in_src = {8'd0, cycle_cnt};             // bu clock'taki sayac degeri
       default: in_src = 32'd0;                         // 011: sifirlar (diger: rezerve)
     endcase
   end

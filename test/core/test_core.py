@@ -326,3 +326,74 @@ async def test_uart_loopback(dut):
     assert got == msg
     assert int(dut.rx_overflow.value) == 0
     assert int(dut.pins_driven.value) == 1 << PIN, "Sadece pin 8 suruluyor olmali"
+
+
+# ======================================================================
+# Cycle sayaci: IN kaynagi 010 (core'daki ortak 24-bit sayac)
+# ======================================================================
+CNT_MASK = (1 << 24) - 1
+
+
+def IN_CNT(n=24):
+    """in cnt, n: ortak cycle sayacinin alt n biti ISR'a (IN, kaynak 010)."""
+    return 0x2000 | (0b010 << 5) | (n & 0x1F)
+
+
+def with_delay(word, d):
+    assert word & 0x0F00 == 0
+    return word | (d << 8)
+
+
+def cnt_pinctrl(start_addr=0):
+    # in_shiftdir = 1: yeni bitler ISR'in altina girer -> tek IN'den sonra ISR = sayac
+    return pack_pinctrl_v1(out_count=0, set_count=0, start_addr=start_addr, in_shiftdir=1)
+
+
+# 0: oku, 1: gonder (+5 tick bekle), 2: oku, 3: gonder, 4: dur
+# Iki okuma arasi tam 7 tick: IN(1) + PUSH(1 + 5 delay)
+CNT_DELTA_PROG = [IN_CNT(), with_delay(PUSH(block=1), 5), IN_CNT(), PUSH(block=1), JMP(4)]
+
+
+@cocotb.test()
+async def test_cycle_counter_delta(dut):
+    """Iki okumanin farki tick degil CLOCK sayisidir: clkdiv k iken 7 tick = 7k clock.
+    Tek setup(): her clkdiv icin SM durdurulur, yeniden ayarlanir, start_addr'dan baslar."""
+    await setup(dut)
+    await load_program(dut, CNT_DELTA_PROG)
+    for k in (1, 3, 8):
+        dut.sm_en.value = 0
+        await configure(dut, [pack_clkdiv(k)] * NSM, [cnt_pinctrl()] + [0] * (NSM - 1))
+        dut.sm_en.value = 0b0001
+        a, b = await rx_read(dut, 0, 2)
+        assert a <= CNT_MASK and b <= CNT_MASK, (hex(a), hex(b))
+        assert (b - a) & CNT_MASK == 7 * k, f"clkdiv {k}: fark {(b - a) & CNT_MASK}, beklenen {7 * k}"
+
+
+@cocotb.test()
+async def test_cycle_counter_shared(dut):
+    """Dort SM ayni cycle'da baslar ve ayni anda okur: hepsi ayni degeri gorur
+    (tek zaman ekseni). Sayac sm_en'den bagimsiz calisir: ikinci okuma daha buyuk."""
+    await setup(dut)
+    await load_program(dut, [IN_CNT(), PUSH(block=1), JMP(2)])
+    await configure(dut, [pack_clkdiv(1)] * NSM, [cnt_pinctrl()] * NSM)
+    await ClockCycles(dut.clk, 20)
+    await FallingEdge(dut.clk)
+    dut.sm_en.value = 0b1111
+    vals = [(await rx_read(dut, sm, 1))[0] for sm in range(NSM)]
+    assert len(set(vals)) == 1, [hex(v) for v in vals]
+    assert vals[0] >= 20, f"sayac reset'ten beri saymali: {vals[0]}"
+
+
+@cocotb.test()
+async def test_cycle_counter_wrap(dut):
+    """Okuma, IN'in execute ettigi clock'taki sayac degeridir; 24 bitte sarar.
+    Sayac 2^24 - 4'e ayarlanir: ilk okuma tam bu deger, ikinci 3 (7 clock sonra)."""
+    await setup(dut)
+    await load_program(dut, CNT_DELTA_PROG)
+    await configure(dut, [pack_clkdiv(1)] * NSM, [cnt_pinctrl()] + [0] * (NSM - 1))
+    start = CNT_MASK - 3
+    dut.cycle_cnt.value = start              # dusen kenarda: sonraki yukselen kenarda okunur
+    dut.sm_en.value = 0b0001
+    a, b = await rx_read(dut, 0, 2)
+    assert a == start, f"ilk okuma {a:#x}, beklenen {start:#x}"
+    assert b == (start + 7) & CNT_MASK == 3, f"ikinci okuma {b:#x} (sarma yok?)"
