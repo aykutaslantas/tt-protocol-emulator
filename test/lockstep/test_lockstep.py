@@ -25,7 +25,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 import asm
-from iss import IMEM_WORDS, Sm
+from iss import IMEM_WORDS, MASK24, Sm
 
 NSM = 4
 PROGRAMS = Path(__file__).resolve().parents[2] / "tools" / "programs"
@@ -102,6 +102,7 @@ class Lockstep:
         self.cfg = [[0, 0, 0] for _ in range(NSM)]      # clkdiv, pinctrl, execctrl
         self.en = 0
         self.cycle = 0
+        self.cnt = None                     # tezgahin cycle sayaci modeli (bkz. count_cycles)
         self.trace = []
         self.mode = ["normal"] * NSM        # host trafik fazi, SM basina (bkz. HOST_MODES)
         self.cov = Counter()                # kapsam: hangi durumlar gercekten olustu
@@ -169,6 +170,19 @@ class Lockstep:
         self.en = (self.en & ~(1 << i)) | (int(on) << i)
         self.iss[i].enable(on)
 
+    async def count_cycles(self):
+        """Ortak cycle sayacinin modeli: reset'te 0, sonra her yukselen kenarda +1, 24 bitte
+        sarar. load_imem ve reset clock'lari dahil her kenar sayilir; ISS'in kendi cycle'i
+        sadece step() edilen clock'lari saydigi icin bu is icin kullanilamaz."""
+        d = self.dut
+        while True:
+            await RisingEdge(d.clk)
+            rst_n = val(d.rst_n)
+            if rst_n == 0:
+                self.cnt = 0
+            elif rst_n == 1 and self.cnt is not None:
+                self.cnt = (self.cnt + 1) & MASK24
+
     # --- bir clock ---
     async def clock(self, pins, host, imem=None):
         """Kenar oncesi girisleri sur, kenari isle, iki tarafi karsilastir.
@@ -223,6 +237,9 @@ class Lockstep:
             en, tick, delay = val(sm.en), val(sm.tick), val(sm.delay_cnt)
             ex, stall = val(sm.exec), val(sm.stall)
             pre.append((en, tick, delay, ex, stall))
+        # Ortak sayac: IN'in calistigi clock'taki deger ISS'e giris olarak verilir
+        cnt = self.cnt
+        self.check(None, "cycle_cnt", val(d.cycle_cnt), cnt)
         # rx_rdata 4 SM'in bus'i: bos FIFO'larin X'i digerlerini bozmasin diye dilimle
         bits = str(d.rx_rdata.value)                    # MSB once
         for i, head in rx_heads:
@@ -234,7 +251,7 @@ class Lockstep:
                    sm.tx.overflow, sm.rx.overflow) for sm in self.iss]
         await RisingEdge(d.clk)
         await ReadOnly()
-        states = [sm.step(pins) for sm in self.iss]
+        states = [sm.step(pins, cycle_cnt=cnt) for sm in self.iss]
         for i in range(NSM):
             self.cover(i, before[i], states[i])
             if imem is not None and before[i][0]:
@@ -268,6 +285,8 @@ class Lockstep:
         if not st.executed:
             return
         c[name] += 1
+        if name == "in" and (word >> 5) & 0b111 == 0b010:
+            c["in cnt"] += 1
         if name == "pull" and not block and tx_empty and x != 0:
             c["pull noblock, TX empty, x != 0"] += 1
         if name == "push" and not block and rx_full:
@@ -381,7 +400,9 @@ async def start(dut):
     cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
     seed = env_int("LOCKSTEP_SEED", random.SystemRandom().randrange(1 << 32))
     dut._log.info(f"LOCKSTEP_SEED={seed}")
-    return Lockstep(dut, seed)
+    ls = Lockstep(dut, seed)
+    cocotb.start_soon(ls.count_cycles())
+    return ls
 
 
 def imem_target(ls):
@@ -420,7 +441,7 @@ async def run_session(ls, cycles, host, toggle=0.002, p_imem=0.0):
 
 # Rastgele programlarda olusmasi gereken durumlar (isa.md 3-7)
 REQUIRED = ["jmp taken", "jmp not taken", "wait", "in", "out", "pull", "push", "set",
-            "reserved", "stall wait", "stall pull", "stall push",
+            "in cnt", "reserved", "stall wait", "stall pull", "stall push",
             "push block, RX full: stall", "push noblock, RX full",
             "pull noblock, TX empty, x != 0", "wrap", "delay > 0",
             "TX overflow", "RX overflow",

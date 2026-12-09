@@ -419,6 +419,51 @@ def test_in_reserved_source_reads_zero():
     assert execute(sm, 1, pins=0xFFFF).isr == 0b1000
 
 
+IN_CNT = 0x2000 | (0b010 << 5)            # in cnt, n (assembler'da henuz yok)
+
+
+def cnt_sm(*words, clk=clkdiv(1)):
+    sm = Sm(input_latency=0)
+    sm.set_clkdiv(clk)
+    sm.set_pinctrl(pinctrl(in_shiftdir=1))
+    sm.imem_write(0, list(words) + [0x0000 | len(words)])     # sonda halt
+    sm.enable()
+    return sm
+
+
+def test_in_cnt_reads_cycle_cnt_input():
+    """IN kaynak 010: ortak cycle sayaci, step()'e disaridan verilir."""
+    sm = cnt_sm(IN_CNT | 24)
+    assert sm.step(cycle_cnt=0x12_3456).isr == 0x12_3456
+
+
+def test_in_cnt_is_24_bits():
+    """Sayac 24 bit: in cnt, 32 ust 8 biti 0 okur."""
+    sm = cnt_sm(IN_CNT | 0)
+    assert sm.step(cycle_cnt=0xFFFF_FFFF).isr == 0x00FF_FFFF
+
+
+def test_in_cnt_default_is_zero():
+    sm = cnt_sm(IN_CNT | 8)
+    sm.isr = 0xFF
+    assert sm.step().isr == 0xFF00
+
+
+def test_in_cnt_value_of_executing_clock():
+    """Okunan deger IN'in execute oldugu clock'taki deger: delay ve divider'da
+    gecen clock'larin degeri okunmaz."""
+    sm = cnt_sm(IN_CNT | 24 | (2 << 8), IN_CNT | 24, clk=clkdiv(3))
+    cnt, got = 100, []
+    for _ in range(40):
+        st = sm.step(cycle_cnt=cnt)
+        if st.executed and len(got) < 2:
+            got.append((cnt, st.isr & 0xFF_FFFF))
+        cnt += 1
+    (c0, v0), (c1, v1) = got
+    assert (v0, v1) == (c0, c1)
+    assert c1 - c0 == 3 * 3                   # 1 + 2 delay tick, tick basina 3 clock
+
+
 def test_in_shift_right_byte_lands_in_top():
     """isa.md 6.2: saga kaydirma, 8 x in pins, 1 -> byte isr[31:24], ilk bit bit 24'te."""
     bits = [1, 1, 0, 1, 0, 0, 1, 0]          # 0x4B, LSB once

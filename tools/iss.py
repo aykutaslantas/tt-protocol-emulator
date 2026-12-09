@@ -41,6 +41,7 @@ IMEM_WORDS = 64
 FIFO_DEPTH = 4
 MASK32 = 0xFFFF_FFFF
 MASK16 = 0xFFFF
+MASK24 = 0xFF_FFFF
 
 # Opcode'lar (isa.md 4.2)
 OP_JMP, OP_WAIT, OP_IN, OP_OUT, OP_PULLPUSH, OP_SET = 0x0, 0x1, 0x2, 0x3, 0x4, 0x7
@@ -326,7 +327,9 @@ class Sm:
     # ------------------------------------------------------------------
     # Bir clock
     # ------------------------------------------------------------------
-    def step(self, pins=0):
+    def step(self, pins=0, cycle_cnt=0):
+        """Bir clock. cycle_cnt: core'daki ortak sayacin bu clock'taki (kenar oncesi)
+        degeri; pinler gibi disaridan gelen bir giris, `in cnt` bunu okur."""
         cfg_div = self.clkdiv
         cfg_pin = self.pinctrl
         cfg_exec = self.execctrl
@@ -356,7 +359,8 @@ class Sm:
                         stalled = True       # isa.md 3.4: hicbir sey degismez
                     else:
                         executed = True
-                        tx_pop, rx_push = self._execute(instr, cfg_pin, cfg_exec, pins_in)
+                        tx_pop, rx_push = self._execute(instr, cfg_pin, cfg_exec, pins_in,
+                                                                cycle_cnt)
                         # isa.md 3.2: yeni pc'deki kelime ayni kenarda okunur
                         self._instr = self._read_before_edge(self.pc)
 
@@ -452,7 +456,7 @@ class Sm:
             return self.rx.full if is_push else self.tx.empty
         return False
 
-    def _execute(self, instr, cfg_pin, cfg_exec, pins_in):
+    def _execute(self, instr, cfg_pin, cfg_exec, pins_in, cycle_cnt=0):
         """Instruction'in butun etkileri bu kenarda, birlikte (isa.md 3.2).
         Donus: (tx_pop, rx_push); rx_push None ya da RX FIFO'ya itilen kelime."""
         opcode = (instr >> 12) & 0xF
@@ -488,6 +492,8 @@ class Sm:
                 value = pins_in >> cfg_pin.in_base   # sarmaz: 15 ustu 0 (zero-extend)
             elif src == 0b001:
                 value = self.x
+            elif src == 0b010:
+                value = cycle_cnt & MASK24           # cnt: 24 bit, ust 8 bit 0
             else:
                 value = 0                            # null ve rezerve kaynaklar
             bits = value & _mask(n)

@@ -25,6 +25,7 @@ command line also uses the assembler, `tools/asm.py`). It is tested with Python 
 | Execution, delay, stall, enable and disable | 3.2 - 3.6 |
 | Instruction register (the SM's copy of the word at `pc`) and IMEM writes while the SM runs | 3.2 |
 | All instructions, including reserved opcodes, sources and destinations | 4, 5 |
+| IN source 010 (`in cnt`): the shared cycle counter, an input of `step()` | 5.3 |
 | Shift directions and a bit count of 0 | 6 |
 | TX and RX FIFOs, overflow flags | 7, 9.2 |
 | Input synchronizer and output register latency | 3.7 |
@@ -42,6 +43,10 @@ One call of `step()` is one rising clock edge.
   written before the edge, or a request sampled at the edge: the SM uses the new value on
   the next `step()`.
 - The `pins` argument of `step()` is the value at the inputs at that edge.
+- The `cycle_cnt` argument of `step()` is the value of the core's shared cycle counter in
+  that clock, which `in cnt` reads (default 0). The counter is an input, like the pins: it
+  is shared by the four SMs and also counts the clocks in which the model is not stepped,
+  such as reset and program loading.
 - `step()` returns the register values after the edge as a `State`.
 
 The two latencies of isa.md Section 3.7 are parameters:
@@ -194,6 +199,8 @@ clock edge the test compares, for each SM:
 - the registers after the edge: `pc`, `x`, `osr`, `isr`, `pins`, `pindirs` and the delay
   counter;
 - the FIFO levels and overflow flags, and the RX word the host reads;
+- the shared cycle counter, against the test's own count of clock edges since reset; the
+  same count is the `cycle_cnt` input of the four models;
 - the core's registered `pins_out` and `pins_driven`, against the outputs of the four
   models merged by the rule of isa.md 8.4.
 
