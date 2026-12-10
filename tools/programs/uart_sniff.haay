@@ -1,0 +1,44 @@
+; uart_sniff.haay - UART sniffer with time stamps: 8N1, LSB first, 16 ticks per bit
+;
+; Listens to a UART line without driving any pin and gives one RX word per byte:
+;   [31:24] the byte
+;   [23:0]  the shared cycle counter (docs/isa.md, Section 2.3) one tick after the start
+;           bit was seen, in system clocks
+; Several SMs can listen to several lines (for example both directions of a UART link):
+; they read the same counter, so the host merges their words by time. Two start bits
+; that are more than one tick (1/16 bit) apart are always in the right order.
+;
+; Same bit timing as uart_rx_wrap.haay: the counter is read in the first tick after the
+; start bit, which the next instruction gives back with one tick less of delay.
+; The counter goes into ISR[31:8] first; the 8 data bits then shift it down to [23:0],
+; so all 32 bits of the word are written for every byte.
+;
+; Configuration (PINCTRL):
+;   in_base  = RX pin      (wait and in refer to this pin)
+;   jmp_pin  = RX pin      (stop bit check)
+;   in_shiftdir = 0        (shift right)
+;   OUT and SET groups unused (out_count = 0, set_count = 0)
+; EXECCTRL: from the assembler (wrap_bottom = top, wrap_top = the push).
+; CLKDIV: clk / (16 * baud). Example: 115200 baud at 40 MHz -> 21 + 180/256.
+; Host: RX_READ, one word per byte; byte = word >> 24, time = word & 0xFFFFFF.
+; If the stop bit is 0 (framing error), the byte is dropped and the program
+; waits for the line to return to idle.
+
+.define RX 0                    ; relative pin: in_base
+
+.wrap_target
+top:
+        wait 0 pin RX           ; falling edge of the start bit
+        in cnt, 24              ; time stamp -> ISR[31:8]
+        set x, 6 [14]           ; loop runs 7 times: bits 0..6
+        jmp bitloop [6]         ; padding up to the middle of bit 0
+bitloop:
+        in pins, 1              ; sample in the middle of the bit
+        jmp x--, bitloop [14]   ; one iteration = 16 ticks = 1 bit
+        in pins, 1 [13]         ; bit 7: the shorter delay moves the stop check earlier
+        jmp pin, good           ; stop bit 1 -> valid frame
+        wait 1 pin RX           ; framing error: wait until the line is idle
+        jmp top                 ;   and drop the byte
+good:
+        push noblock            ; byte and time -> RX FIFO, then back to 'top'
+.wrap
