@@ -32,14 +32,14 @@ in CI.
 
 | Protocol | Program | Tier | ISS + device | RTL core + device | Lockstep | System + GL |
 |----------|---------|------|--------------|-------------------|----------|-------------|
-| UART TX / RX 8N1 | `uart_tx`, `uart_rx` (+ `_wrap`) | **1** | `test_iss_programs.py` | `test_core.py`: single SM, two SMs concurrent, different speeds, loopback | pending (#30) | `test_uart_via_spi`, `test_uart_loopback_via_spi`, `test_uart_loopback_v2_via_spi` |
-| SPI master, mode 0 | `spi_master` | **1-** | `test_iss_programs.py` | `test_spi.py`: write/read, CS framing, max speed, CLKDIV 8 and 60 | pending (#30) | missing |
-| I2C master | `i2c_master` | **1-** | `test_iss_programs.py` | `test_i2c.py`: write/read, NACK, clock stretching | pending (#30) | missing |
-| 1-Wire master | `onewire` | **1-** | `test_onewire.py` | `test_onewire.py`: Read ROM, scratchpad, no device, worst-case device, timing margins | pending (#30) | missing |
-| WS2812 | `ws2812` | **1-** | `test_ws2812.py` | `test_ws2812.py`: chain, two chains concurrent, two updates | pending (#30) | missing |
-| HDMI-CEC initiator | `cec` | **1-** | `test_cec.py` | `test_cec.py`: directed frame, polling, broadcast with two followers | pending (#30) | missing |
+| UART TX / RX 8N1 | `uart_tx`, `uart_rx` (+ `_wrap`) | **1** | `test_iss_programs.py` | `test_core.py`: single SM, two SMs concurrent, different speeds, loopback | `test_lockstep.py` | `test_uart_via_spi`, `test_uart_loopback_via_spi`, `test_uart_loopback_v2_via_spi` |
+| SPI master, mode 0 | `spi_master` | **1** | `test_iss_programs.py` | `test_spi.py`: write/read, CS framing, max speed, CLKDIV 8 and 60 | `test_lockstep.py` | `test_spi_flash_via_spi`, `test_spi_max_speed_via_spi` |
+| I2C master | `i2c_master` | **1** | `test_iss_programs.py` | `test_i2c.py`: write/read, NACK, clock stretching | `test_lockstep.py` | `test_i2c_eeprom_via_spi`, `test_i2c_stretch_nack_via_spi` |
+| 1-Wire master | `onewire` | **1-** | `test_onewire.py` | `test_onewire.py`: Read ROM, scratchpad, no device, worst-case device, timing margins | `test_lockstep.py` | missing |
+| WS2812 | `ws2812` | **1-** | `test_ws2812.py` | `test_ws2812.py`: chain, two chains concurrent, two updates | `test_lockstep.py` | missing |
+| HDMI-CEC initiator | `cec` | **1-** | `test_cec.py` | `test_cec.py`: directed frame, polling, broadcast with two followers | `test_lockstep.py` | missing |
 
-Lockstep (`test/lockstep/`, PR #30) runs every program in `tools/programs/` against the
+Lockstep (`test/lockstep/`) runs every program in `tools/programs/` against the
 ISS with random pins and host traffic, without device models. It checks that RTL and
 ISS agree; the device-model tests check that the waveform is correct.
 
@@ -52,7 +52,7 @@ system clock.
 |---------|-------|------|---------------|-------|-------|
 | `uart_tx` / `uart_tx_wrap` | 11 / 10 | 1 | 8 | 115200 baud with fractional CLKDIV; 5 Mbaud at CLKDIV 1 (not tested) | |
 | `uart_rx` / `uart_rx_wrap` | 13 / 10 | 1 | 16 | 2.5 Mbaud at CLKDIV 1 (not tested) | back-to-back frames, framing error drops the byte |
-| `spi_master` | 17 | 4 | 6 | 6.67 MHz SCK (tested) | mode 0 only; CS on a uio pin with pull-up |
+| `spi_master` | 17 | 4 | 6 | 6.67 MHz SCK (tested in core, system and gate-level simulation) | mode 0 only; CS on a uio pin with pull-up |
 | `i2c_master` | 26 | 2 | 10 | 100 kHz (tested); 400 kHz expected at CLKDIV 10 (not tested) | open drain, clock stretching, repeated START |
 | `onewire` | 25 | 1 | 1 us tick | standard speed | reset/presence, byte read/write |
 | `ws2812` | 14 | 1 | 15 | 889 kHz | bit timing exact across LED boundaries |
@@ -70,8 +70,8 @@ Programs that fit together in the 64 words, one per SM:
 
 | Protocol | Tier now | Work |
 |----------|----------|------|
-| SPI master, system test | 1- | Add to `test/test.py` with the SPI flash/device model; this also gives gate-level evidence |
-| I2C master, system test | 1- | Add to `test/test.py` with the I2C device model |
+| SPI master, system test | 1 | Done: `test_spi_flash_via_spi`, `test_spi_max_speed_via_spi` (RTL and gate level) |
+| I2C master, system test | 1 | Done: `test_i2c_eeprom_via_spi`, `test_i2c_stretch_nack_via_spi` (RTL and gate level) |
 | SPI modes 1, 2, 3 | - | Program variants: SCK idle level and the order of the shift and sample phases change. Same structure as `spi_master` |
 | I2C 400 kHz | 1- (100 kHz) | Test the existing program at CLKDIV 10. The program needs CLKDIV >= 4 (header of `i2c_master.haay`) |
 
@@ -99,8 +99,8 @@ Programs that fit together in the 64 words, one per SM:
 
 ## 5. Order of work
 
-1. System tests for SPI and I2C in `test/test.py` (required protocols to tier 1, with
-   gate-level evidence), then 1-Wire, WS2812 and CEC.
+1. System tests for SPI and I2C in `test/test.py` (done: the required protocols are
+   tier 1, with gate-level evidence), then 1-Wire, WS2812 and CEC.
 2. SPI modes 1-3 and I2C at 400 kHz.
 3. PS/2 and JTAG.
 4. Concurrent system test (UART TX + RX + SPI + I2C) and the `cnt` measurement demo.
