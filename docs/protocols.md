@@ -35,13 +35,18 @@ in CI.
 | UART TX / RX 8N1 | `uart_tx`, `uart_rx` (+ `_wrap`) | **1** | `test_iss_programs.py` | `test_core.py`: single SM, two SMs concurrent, different speeds, loopback | `test_lockstep.py` | `test_uart_via_spi`, `test_uart_loopback_via_spi`, `test_uart_loopback_v2_via_spi` |
 | SPI master, modes 0-3 | `spi_master` (mode 0), `spi_mode1`, `spi_mode2`, `spi_mode3` | **1** | `test_iss_programs.py`: all four modes at CLKDIV 1, 2, 8 against a mode-aware slave that also checks the master; wrong-mode pairs fail; slave output delay tolerance | `test_spi.py`: write/read, CS framing, max speed, CLKDIV 8 and 60; modes 1-3 at CLKDIV 1 and 8 | `test_lockstep.py` | `test_spi_flash_via_spi`, `test_spi_max_speed_via_spi`, `test_spi_mode1_via_spi`, `test_spi_mode2_via_spi`, `test_spi_mode3_via_spi` |
 | I2C master, Standard-mode and Fast-mode | `i2c_master` (100 kHz), `i2c_master_fast` (400 kHz) | **1** | `test_iss_programs.py`: write/read, NACK, clock stretching; bus timing against UM10204 Table 10 (`tools/i2c_timing.py`) | `test_i2c.py`: write/read, NACK, clock stretching; `test_i2c_fast_mode_400k` with Fast-mode timing | `test_lockstep.py` | `test_i2c_eeprom_via_spi`, `test_i2c_stretch_nack_via_spi`, `test_i2c_fast_mode_via_spi` (timing measured at the pads) |
-| 1-Wire master | `onewire` | **1-** | `test_onewire.py` | `test_onewire.py`: Read ROM, scratchpad, no device, worst-case device, timing margins | `test_lockstep.py` | missing |
-| WS2812 | `ws2812` | **1-** | `test_ws2812.py` | `test_ws2812.py`: chain, two chains concurrent, two updates | `test_lockstep.py` | missing |
-| HDMI-CEC initiator | `cec` | **1-** | `test_cec.py` | `test_cec.py`: directed frame, polling, broadcast with two followers | `test_lockstep.py` | missing |
+| 1-Wire master | `onewire` | **1** | `test_onewire.py` | `test_onewire.py`: Read ROM, scratchpad, no device, worst-case device, timing margins | `test_lockstep.py` | `test_onewire_via_spi` (worst-case device, fast tick) |
+| WS2812 | `ws2812` | **1** | `test_ws2812.py` | `test_ws2812.py`: chain, two chains concurrent, two updates | `test_lockstep.py` | `test_ws2812_via_spi` |
+| HDMI-CEC initiator | `cec` | **1** | `test_cec.py` | `test_cec.py`: directed frame, polling, broadcast with two followers | `test_lockstep.py` | `test_cec_via_spi` (fast tick) |
 
 Lockstep (`test/lockstep/`) runs every program in `tools/programs/` against the
 ISS with random pins and host traffic, without device models. It checks that RTL and
 ISS agree; the device-model tests check that the waveform is correct.
+
+Fast tick: the 1-Wire and CEC programs depend only on the tick, and a message takes
+milliseconds. Their system tests run at a smaller CLKDIV (4 instead of 40 for 1-Wire,
+50 instead of 2000 for CEC) and the device model sees time scaled by the same factor, so
+the gate-level run stays short. The real CLKDIV values run in the RTL core tests.
 
 ## 3. Resources and speed
 
@@ -125,21 +130,21 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 | Feature | Target tier | Description |
 |---------|-------------|-------------|
 | Required protocols concurrently | 1 | UART TX, UART RX, SPI and I2C on four SMs at once (63 of 64 words), as a system test |
-| Pulse and frequency measurement | 1- | `pulse_capture.haay` (9 words): `in cnt` at both edges of one input; the differences are the high time, low time and period in clocks (25 ns), modulo 2^24. Exact at CLKDIV 1 for pulses of at least 4 clocks high and 3 low. ISS: `test_pulse_capture.py`; RTL core: `test_pulse_capture.py`, including two SMs on one time axis and the counter wrap; lockstep |
-| Time-stamped protocol sniffer | 1- | `uart_sniff.haay` (11 words): one word per UART byte, `[31:24]` the byte and `[23:0]` the cycle counter one tick after the start bit, with the bit timing of `uart_rx_wrap.haay`. Several SMs listen to several lines and the host merges their words by time; start bits more than one tick apart are always in order. ISS: `test_uart_sniff.py`; RTL core: `test_uart_sniff.py` (both directions of a link, merged across the counter wrap); lockstep |
+| Pulse and frequency measurement | 1 | `pulse_capture.haay` (9 words): `in cnt` at both edges of one input; the differences are the high time, low time and period in clocks (25 ns), modulo 2^24. Exact at CLKDIV 1 for pulses of at least 4 clocks high and 3 low. ISS: `test_pulse_capture.py`; RTL core: `test_pulse_capture.py`, including two SMs on one time axis and the counter wrap; lockstep; system: `test_pulse_capture_via_spi` (shortest pulses, input on a uio pin) |
+| Time-stamped protocol sniffer | 1 | `uart_sniff.haay` (11 words): one word per UART byte, `[31:24]` the byte and `[23:0]` the cycle counter one tick after the start bit, with the bit timing of `uart_rx_wrap.haay`. Several SMs listen to several lines and the host merges their words by time; start bits more than one tick apart are always in order. ISS: `test_uart_sniff.py`; RTL core: `test_uart_sniff.py` (both directions of a link, merged across the counter wrap); lockstep; system: `test_uart_sniff_via_spi` (both directions of a link at 115200 baud, two start bits 30 clocks apart stay in order) |
 | Reprogramming while running | 1 | IMEM writes while other SMs run (isa.md 3.2); covered by lockstep |
 
 ## 5. Order of work
 
 1. Done: system tests for UART, SPI and I2C (the required protocols are tier 1, with
    gate-level evidence); SPI modes 1-3; I2C Fast-mode with measured bus timing; side-set
-   programs; pulse measurement and time-stamped sniffer (tier 1-).
-2. System tests for 1-Wire, WS2812, CEC, `pulse_capture` and `uart_sniff` (tier 1- to 1).
-3. PS/2 and JTAG.
-4. Concurrent system test (UART TX + RX + SPI + I2C).
-5. Formal checks with SymbiYosys (FIFO, CS hold, side-set at issue).
-6. FPGA run of the required protocols against real devices.
-7. Analysis for SWD, USB low-speed TX and CAN; programs where the analysis shows they fit.
+   programs; pulse measurement and time-stamped sniffer; system tests for 1-Wire, WS2812,
+   CEC, `pulse_capture` and `uart_sniff` (tier 1).
+2. PS/2 and JTAG.
+3. Concurrent system test (UART TX + RX + SPI + I2C).
+4. Formal checks with SymbiYosys (FIFO, CS hold, side-set at issue).
+5. FPGA run of the required protocols against real devices.
+6. Analysis for SWD, USB low-speed TX and CAN; programs where the analysis shows they fit.
 
 The RTL is frozen. A protocol that turns out to need a hardware change is documented
 here with the reason; a change is considered only for a required protocol and only
