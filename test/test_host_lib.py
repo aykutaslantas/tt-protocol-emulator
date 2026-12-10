@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: Apache-2.0
+"""
+Host kutuphanesi (host/protoemu_host.py), tam sistem: kartta kosacak kodun aynisi cipin
+pinleri uzerinden. Transport, test/common/host.py'deki bit-bang SPI master'dir (ui_in,
+uo_out); gate-level simulasyonda (gl_test) da ayni testler kosar.
+
+Kutuphane senkron (MicroPython'da oldugu gibi): xfer() frame bitene kadar bekler. cocotb
+icinde bunun icin bridge/resume kullanilir: kutuphane kodu ayri bir thread'de calisir,
+her xfer() simulasyonda bir SPI frame'i surer ve bitince doner.
+"""
+
+import os
+import sys
+import types
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, os.path.join(HERE, "common"))
+sys.path.insert(0, os.path.join(HERE, "..", "host"))
+sys.path.insert(0, os.path.join(HERE, "..", "tools"))
+
+import cocotb                                                           # noqa: E402
+from cocotb.clock import Clock                                          # noqa: E402
+from cocotb.task import bridge, resume                                  # noqa: E402
+from cocotb.triggers import ClockCycles, FallingEdge                    # noqa: E402
+
+import asm                                                              # noqa: E402
+import protoemu_host as ph                                              # noqa: E402
+from host import ProtoEmuHost                                           # noqa: E402
+from protoemu import uart_receive                                       # noqa: E402
+
+CLK_HZ = 40_000_000
+PROGRAMS = os.path.join(HERE, "..", "tools", "programs")
+
+
+def module(name, base=0):
+    """asm.py -f module ciktisi, kartta import edilmis gibi."""
+    prog = asm.assemble_file(os.path.join(PROGRAMS, name + ".haay"), base=base)
+    mod = types.ModuleType(name)
+    exec(prog.to_module(name), mod.__dict__)
+    return mod
+
+
+class CocotbTransport:
+    """xfer(bytes) -> bytes: bir CS_n-low frame'i, ProtoEmuHost'un bit-bang SPI'i ile."""
+
+    def __init__(self, host):
+        self._xfer = resume(host.xfer)
+        self.frames = 0
+
+    def xfer(self, data):
+        self.frames += 1
+        return bytes(self._xfer(list(data)))
+
+
+async def start(dut):
+    """Clock -> reset -> birak (test.py'deki start ile ayni)."""
+    cocotb.start_soon(Clock(dut.clk, 25000, unit="ps").start())
+    host = ProtoEmuHost(dut)
+    dut.ena.value = 1
+    dut.uio_in.value = 0
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 10)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 10)
+    return ph.ProtoEmu(CocotbTransport(host), max_polls=2000)
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_lib_uart_tx(dut):
+    """docs/host.md'deki ornek, kutuphaneyle: UART TX 115200 baud uo_out[0]'da. Mesaj TX
+    FIFO'dan (4 word) uzun: send() FIFO'yu tasirmadan besler, STATUS'ta overflow yok."""
+    emu = await start(dut)
+    uart_tx = module("uart_tx")
+    msg = b"Hello, TT host!"
+
+    @bridge
+    def run():
+        emu.check_link()
+        emu.load(uart_tx)
+        emu.configure(0, ph.clkdiv_for(CLK_HZ, 8 * 115200),
+                      ph.pinctrl(out_base=0, out_count=1, set_base=0, set_count=1,
+                                 start_addr=uart_tx.LABELS["entry"]))
+        emu.start(0)
+        emu.send(0, msg)
+        return emu.status()
+
+    async def receiver():
+        while not int(dut.uo_out.value) & 1:        # program hatti 1'e cekene kadar
+            await FallingEdge(dut.clk)
+        return await uart_receive(dut.clk, lambda: int(dut.uo_out.value) & 1,
+                                  round(CLK_HZ / 115200), len(msg))
+
+    line = cocotb.start_soon(receiver())
+    status = await run()
+    assert not ph.tx_overflow(status, 0), f"STATUS = {status:#010x}"
+    got = await line
+    dut._log.info(f"uo_out[0]: {got!r}")
+    assert got == msg
+
+
+@cocotb.test(timeout_time=2, timeout_unit="ms")
+async def test_lib_uart_loopback(dut):
+    """Iki program iki adreste (uart_rx_wrap 0'da, uart_tx 10'da), wrap'li RX'in EXECCTRL'i
+    modulden. SM0 TX -> uio[0] -> SM1 RX; host 4 byte gonderip 4 word okur, mesaj iki
+    FIFO'dan da uzun."""
+    emu = await start(dut)
+
+    async def wire_uio0():
+        # Kartta uio[0]'a takili kablo: surulmuyorsa pull-up ile 1 (UART idle)
+        while True:
+            oe = int(dut.uio_oe.value) & 1
+            dut.uio_in.value = (int(dut.uio_out.value) & 1) if oe else 1
+            await FallingEdge(dut.clk)
+
+    cocotb.start_soon(wire_uio0())
+    rx_mod = module("uart_rx_wrap")
+    tx_mod = module("uart_tx", base=len(rx_mod.WORDS))
+    pin = 8                                                  # uio[0]
+    msg = bytes(range(0x41, 0x41 + 12))
+
+    @bridge
+    def run():
+        emu.load(rx_mod)
+        emu.load(tx_mod)
+        # 32 clock/bit: TX 8 tick x CLKDIV 4, RX 16 tick x CLKDIV 2 (gl_test kisa kalsin)
+        emu.configure(0, ph.clkdiv(4),
+                      ph.pinctrl(out_base=pin, out_count=1, set_base=pin, set_count=1,
+                                 start_addr=tx_mod.LABELS["entry"]))
+        emu.configure(1, ph.clkdiv(2), ph.pinctrl(in_base=pin, jmp_pin=pin),
+                      ph.execctrl(rx_mod))
+        emu.start(0, 1)
+        got = b""
+        for i in range(0, len(msg), 4):                      # 4 byte gonder, 4 word oku
+            emu.send(0, msg[i:i + 4])
+            got += bytes(w >> 24 for w in emu.receive(1, 4))
+        return got
+
+    got = await run()
+    dut._log.info(f"loopback: {got!r}")
+    assert got == msg
+
+
+@cocotb.test(timeout_time=1, timeout_unit="ms")
+async def test_lib_configure_refuses_running_sm(dut):
+    """Calisan SM'e configure() hata verir ve register'lar degismez (isa.md 9.5)."""
+    emu = await start(dut)
+
+    @bridge
+    def run():
+        emu.configure(2, ph.clkdiv(7), 0)
+        emu.start(2)
+        try:
+            emu.configure(2, ph.clkdiv(9), 0)
+        except ph.ProtoEmuError as e:
+            err = str(e)
+        else:
+            err = None
+        return err, emu.reg_read(ph.REG_CLKDIV(2)), emu.reg_read(ph.REG_CTRL)
+
+    err, div, ctrl = await run()
+    assert err is not None and "SM 2 is running" in err
+    assert div == ph.clkdiv(7)
+    assert ctrl == 0b0100

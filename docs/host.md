@@ -87,3 +87,11 @@ is enough for loading, configuration and slow protocols.
 the host interface that records every frame: the info.md example frame by frame, frame
 formats, register encodings (PINCTRL against the encoder of the test benches, EXECCTRL
 against the assembler), configuration rules and flow control without overflow.
+
+`test/test_host_lib.py` (cocotb) runs the same library against the whole chip, through its
+pins, in RTL and gate-level simulation. The transport is the bit-banged SPI master of the
+test bench (`test/common/host.py`); since the library is synchronous like on the board, the
+test runs it in a thread with cocotb's `bridge` and `resume`, and every `xfer` drives one
+SPI frame in the simulation. Tests: the example above with a message longer than the TX
+FIFO, a UART loopback with two programs at two addresses (wrap from the module's
+EXECCTRL), and `configure` on a running SM.
