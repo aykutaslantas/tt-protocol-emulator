@@ -57,6 +57,8 @@ system clock.
 | `onewire` | 25 | 1 | 1 us tick | standard speed | reset/presence, byte read/write |
 | `ws2812` | 14 | 1 | 15 | 889 kHz | bit timing exact across LED boundaries |
 | `cec` | 20 | 1 | 50 us tick | CEC timing (2.4 ms bit) | arbitration loss visible to the host |
+| `spi_master_v2` | 13 | 4 | 5 | 8 MHz SCK at CLKDIV 1 (tested in ISS and core) | mode 0; side-set drives SCK and CS |
+| `i2c_master_v2` | 19 | 2 | 9 | 100 kHz and 400 kHz settings (tested in ISS); CLKDIV 1, 8, 60 in core | side-set drives SCL (open drain), wrap, `release_on_disable` releases the bus |
 | `uart_sniff` | 11 | 1 | 16 | as `uart_rx_wrap` | time stamp per byte; no pin driven |
 | `pulse_capture` | 9 | 1 | - | 25 ns resolution at CLKDIV 1 | time stamp per edge; the host must read faster than edges arrive (4-word RX FIFO) |
 
