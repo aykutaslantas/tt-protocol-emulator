@@ -21,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import asm                       # noqa: E402
+from i2c_timing import I2cTiming  # noqa: E402
 from iss import Sm               # noqa: E402
 
 PROGRAMS = ROOT / "tools" / "programs"
@@ -529,7 +530,7 @@ class I2cTarget:
         self.k = 1
 
 
-class I2cTiming:
+class SclRuns:
     """SCL'nin yuksek/dusuk sureleri (clock) ve master'in SDA'yi SCL'nin degistigi
     clock'ta birakmasi ya da cekmesi (yanlis START/STOP riski)."""
 
@@ -552,22 +553,34 @@ class I2cTiming:
         self.prev = (scl, sda_oe)
 
 
+class I2cProbe:
+    """Hattin I2C zamanlamasini olcer (tools/i2c_timing.py). 1 clock = 25 ns (40 MHz)."""
+
+    def __init__(self):
+        self.timing = I2cTiming(clock_ns=25)
+
+    def clock(self, board):
+        self.timing.step(board.line(SCL), board.line(SDA))
+
+
 I2C_PROGRAMS = list(I2C_FORMATS)
 
 
-def run_i2c(cmds, target, program="i2c_master.haay", clk=1, timing=None):
+def run_i2c(cmds, target, program="i2c_master.haay", clk=clkdiv(1), runs=None):
+    """clk: SMn_CLKDIV kelimesi. v2 SCL'yi side-set ile surer, digerleri SET ile."""
     fields = dict(out_base=SDA, out_count=1, out_shiftdir=1, in_base=SDA, in_shiftdir=1)
-    if program == "i2c_master.haay":
+    if program != "i2c_master_v2.haay":
         fields.update(set_base=SCL, set_count=1)
-    b = Board(program, clkdiv(clk), fields, side_base=SCL, release_on_disable=True)
+    b = Board(program, clk, fields, side_base=SCL, release_on_disable=True)
     drain = RxDrain()
     feeder = TxFeeder(cmds)
-    b.devices += [feeder, target, drain] + ([timing] if timing else [])
+    b.probe = I2cProbe()
+    b.devices += [feeder, target, drain, b.probe] + ([runs] if runs else [])
     nbytes = sum(1 for c in cmds if c >> 31 == 0)
     top = b.labels["top"]
     b.run_until(lambda: len(drain.words) == nbytes and not feeder.words
                 and b.sm.state.tx_level == 0 and b.sm.state.pc == top and b.sm.state.stalled)
-    for _ in range(100 * clk):
+    for _ in range(100 * max(1, clk >> 16)):
         b.step()
     return [((w >> 1) & 0xFF, w & 1) for w in drain.words], b
 
@@ -581,7 +594,7 @@ def test_i2c_write_then_read(program, clk):
     cmds = [i2c_start(), wr(0x50 << 1), wr(0x12), wr(0x34),
             i2c_start(), wr((0x50 << 1) | 1), rd(True), rd(False),
             i2c_stop()]
-    res, b = run_i2c(cmds, t, program, clk)
+    res, b = run_i2c(cmds, t, program, clkdiv(clk))
     assert t.events == ["S", "S", "P"]
     assert t.written == [0x12, 0x34]
     assert res[:3] == [(0xA0, 0), (0x12, 0), (0x34, 0)]               # yazma: hepsi ACK
@@ -622,10 +635,10 @@ def test_i2c_v2_bit_timing(clk, high):
     """i2c_master_v2.haay: byte icinde SCL 5 tick dusuk; yuksek 4 tick, CLKDIV 1-3'te
     WAIT'in SCL'yi 3 clock gec gormesi yuzunden daha uzun (program basligi).
     SDA hicbir zaman SCL'nin degistigi clock'ta degismez (yanlis START/STOP olmaz)."""
-    tm = I2cTiming()
+    tm = SclRuns()
     wr, rd = I2C_FORMATS["i2c_master_v2.haay"]
     cmds = [i2c_start(), wr(0x50 << 1), wr(0x5A), i2c_stop()]
-    res, _ = run_i2c(cmds, I2cTarget(0x50, mem=[]), "i2c_master_v2.haay", clk, tm)
+    res, _ = run_i2c(cmds, I2cTarget(0x50, mem=[]), "i2c_master_v2.haay", clkdiv(clk), tm)
     assert res == [(0xA0, 0), (0x5A, 0)]
     assert tm.same_edge == 0
     bit_high = tm.high[1:-2]                       # START ve STOP disinda
@@ -639,7 +652,7 @@ def test_i2c_v2_100khz_and_400khz():
     wr, _ = I2C_FORMATS["i2c_master_v2.haay"]
     for (integer, frac), (t_low, t_high), period in (((44, 114), (4.7, 4.0), 10.0),
                                                      ((11, 29), (1.3, 0.6), 2.5)):
-        tm = I2cTiming()
+        tm = SclRuns()
         b = Board("i2c_master_v2.haay", clkdiv(integer, frac),
                   dict(out_base=SDA, out_count=1, out_shiftdir=1, in_base=SDA, in_shiftdir=1),
                   side_base=SCL)
@@ -667,3 +680,57 @@ def test_i2c_v2_release_on_disable():
     for _ in range(3):
         b.step()
     assert b.line(SCL) == 1 and b.line(SDA) == 1
+
+
+# ======================================================================
+# I2C zamanlamasi (I2C spec UM10204, Table 10): Standard-mode ve Fast-mode
+# ======================================================================
+# Yazma, repeated START ile okuma, STOP, sonra yeni bir START (t_BUF icin) ve STOP:
+# spec'teki butun araliklar en az bir kez olusur.
+TIMING_CMDS = [i2c_start(), i2c_write(0x50 << 1), i2c_write(0x12), i2c_write(0x34),
+               i2c_start(), i2c_write((0x50 << 1) | 1), i2c_read(True), i2c_read(False),
+               i2c_stop(), i2c_start(), i2c_write(0x50 << 1), i2c_stop()]
+TIMING_RESULT = [(0xA0, 0), (0x12, 0), (0x34, 0), (0xA1, 0), (0xDE, 0), (0xAD, 1), (0xA0, 0)]
+
+
+def run_timing(program, clk, stretch=0):
+    t = I2cTarget(0x50, mem=[0xDE, 0xAD], stretch=stretch)
+    res, b = run_i2c(list(TIMING_CMDS), t, program=program, clk=clk)
+    assert res == TIMING_RESULT, res
+    assert t.written == [0x12, 0x34]
+    timing = b.probe.timing
+    assert all(timing.count[k] for k in timing.count), f"olusmayan aralik: {timing.count}"
+    return timing
+
+
+def test_i2c_standard_mode_timing():
+    """i2c_master.haay, CLKDIV 40 (100 kHz): butun araliklar Standard-mode sinirlarinin
+    ustunde (t_LOW 5.0 us >= 4.7, t_HIGH 5.0 us >= 4.0, ...)."""
+    timing = run_timing("i2c_master.haay", clkdiv(40))
+    print(timing.report("standard"))
+    assert timing.violations("standard") == []
+    assert timing.min["period"] == 10_000                        # tam 100 kHz
+
+
+def test_i2c_master_too_short_low_at_400k():
+    """i2c_master.haay CLKDIV 10'da (400 kHz) Fast-mode'a uymaz: SCL 5 tick dusuk =
+    1.25 us < 1.3 us. i2c_master_fast.haay bu yuzden var."""
+    timing = run_timing("i2c_master.haay", clkdiv(10))
+    assert timing.violations("fast") == ["t_LOW: 1250 ns < 1300 ns"]
+
+
+def test_i2c_fast_mode_timing():
+    """i2c_master_fast.haay, CLKDIV 10 (400 kHz): SCL 6 tick dusuk, 4 tick yuksek;
+    butun araliklar Fast-mode sinirlarinin ustunde."""
+    timing = run_timing("i2c_master_fast.haay", clkdiv(10))
+    print(timing.report("fast"))
+    assert timing.violations("fast") == []
+    assert timing.min["period"] == 2_500                         # tam 400 kHz
+    assert timing.min["t_LOW"] == 1_500 and timing.min["t_HIGH"] == 1_000
+
+
+def test_i2c_fast_mode_clock_stretching():
+    """i2c_master_fast.haay, 400 kHz, target her ACK'ten sonra SCL'yi 100 clock tutar:
+    sonuclar ayni, zamanlama yine Fast-mode'a uygun (stretching sadece t_LOW'u uzatir)."""
+    timing = run_timing("i2c_master_fast.haay", clkdiv(10), stretch=100)
+    assert timing.violations("fast") == []

@@ -322,7 +322,7 @@ I2C_SDA, I2C_SCL = 8, 9                                # uio[0], uio[1]
 I2C_W, I2C_R = 0x50 << 1, (0x50 << 1) | 1              # 0xA0, 0xA1
 
 
-async def i2c_pads(dut, slave, mon):
+async def i2c_pads(dut, slave, mon, timing=None):
     """Open drain hat: cip (uio_oe = 1, uio_out = 0) ya da slave cekiyorsa 0,
     kimse cekmiyorsa pull-up ile 1. Cip bir hatti 1'e surerse hata."""
     bs, bc = I2C_SDA - 8, I2C_SCL - 8
@@ -337,16 +337,18 @@ async def i2c_pads(dut, slave, mon):
         scl = 0 if (oe >> bc) & 1 or slave.scl_low else 1
         dut.uio_in.value = (sda << bs) | (scl << bc)
         mon.step(scl, sda)
+        if timing is not None:
+            timing.step(scl, sda)
         slave.step(scl, sda)
         await FallingEdge(dut.clk)
 
 
-async def run_i2c_system(dut, words, n_rx, slave, clkdiv=4):
+async def run_i2c_system(dut, words, n_rx, slave, clkdiv=4, program=I2C_PROG, timing=None):
     """I2C master programini SPI host uzerinden SM0'a yukle ve kostur."""
     host = await start(dut)
     mon = I2CMonitor()
-    cocotb.start_soon(i2c_pads(dut, slave, mon))
-    await host.imem_write(0, I2C_PROG)
+    cocotb.start_soon(i2c_pads(dut, slave, mon, timing))
+    await host.imem_write(0, program)
     await host.reg_write(REG_CLKDIV(0), pack_clkdiv(clkdiv))
     await host.reg_write(REG_PINCTRL(0), i2c_pinctrl(I2C_SDA))
     await host.reg_write(REG_CTRL, 0b0001)
@@ -400,3 +402,37 @@ async def test_i2c_stretch_nack_via_spi(dut):
                    "S", (W, 0), (0x20, 0), (0x5A, 0), "P",
                    "S", (W, 0), (0x20, 0),
                    "S", (R, 0), (0x5A, 1), "P"], log
+
+
+# ======================================================================
+# I2C Fast-mode (400 kHz), tam sistem: zamanlama cipin pinlerinde olculur
+# ======================================================================
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "tools"))
+import asm                                                              # noqa: E402
+from i2c_timing import I2cTiming                                        # noqa: E402
+
+I2C_FAST_PROG = asm.assemble_file(os.path.join(os.path.dirname(__file__), "..", "tools",
+                                               "programs", "i2c_master_fast.haay")).words
+
+
+@cocotb.test()
+async def test_i2c_fast_mode_via_spi(dut):
+    """i2c_master_fast.haay, CLKDIV 10 = 400 kHz, tam sistem: program SPI host'tan,
+    EEPROM uio pinlerinde. SCL ve SDA pad'de (output register ve input synchronizer ile)
+    Fast-mode sinirlarina karsi olculur; gl_test'te ayni olcum netlist uzerinde yapilir."""
+    slave = I2CSlave()
+    timing = I2cTiming(clock_ns=25)
+    W, R = I2C_W, I2C_R
+    words = [i2c_start(), i2c_write(W), i2c_write(0x30), i2c_write(0x9A), i2c_stop(),
+             i2c_start(), i2c_write(W), i2c_write(0x30),
+             i2c_start(), i2c_write(R), i2c_read(ack=False), i2c_stop()]
+    res, log = await run_i2c_system(dut, words, 7, slave, clkdiv=10, program=I2C_FAST_PROG,
+                                    timing=timing)
+    dut._log.info("Fast-mode zamanlama (pad):\n" + timing.report("fast"))
+    assert slave.mem[0x30] == 0x9A
+    assert res[6] == (0x9A, 1), res
+    assert log == ["S", (W, 0), (0x30, 0), (0x9A, 0), "P",
+                   "S", (W, 0), (0x30, 0),
+                   "S", (R, 0), (0x9A, 1), "P"], log
+    assert timing.violations("fast") == [], timing.violations("fast")
+    assert timing.min["period"] == 2500, timing.min["period"]
