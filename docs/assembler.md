@@ -169,6 +169,7 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `uart_rx.haay` | UART receiver, 8N1, 16x oversampling, back-to-back frames | 13 |
 | `spi_master.haay` | SPI master, mode 0, MSB first, chip select per transfer | 17 |
 | `i2c_master.haay` | I2C master: START, STOP, byte write and read, ACK, clock stretching | 26 |
+| `i2c_master_fast.haay` | `i2c_master.haay` for Fast-mode (400 kHz): SCL 6 ticks low and 4 high per bit | 26 |
 | `ws2812.haay` | WS2812 LED chain driver, 889 kHz, 24 bits per LED | 14 |
 | `onewire.haay` | 1-Wire master, standard speed: reset/presence, byte write and read | 25 |
 | `cec.haay` | HDMI-CEC initiator: start bit, data blocks with EOM and ACK | 20 |
@@ -179,6 +180,8 @@ The UART, SPI and I2C programs produce exactly the machine code used by the RTL 
 `test/`, so every one of them is verified in simulation; the two wrap programs produce the
 words and EXECCTRL values of the UART v2 programs in `test/common/protoemu.py`. All programs also run on the
 instruction set simulator against device models ([iss.md](iss.md)).
+`i2c_master_fast.haay` is loaded by the RTL tests through the assembler, and its bus timing is
+measured against the I2C Fast-mode limits (`tools/i2c_timing.py`).
 
 ## Tests
 
