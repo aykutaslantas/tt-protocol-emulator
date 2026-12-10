@@ -57,6 +57,7 @@ system clock.
 | `onewire` | 25 | 1 | 1 us tick | standard speed | reset/presence, byte read/write |
 | `ws2812` | 14 | 1 | 15 | 889 kHz | bit timing exact across LED boundaries |
 | `cec` | 20 | 1 | 50 us tick | CEC timing (2.4 ms bit) | arbitration loss visible to the host |
+| `uart_sniff` | 11 | 1 | 16 | as `uart_rx_wrap` | time stamp per byte; no pin driven |
 | `pulse_capture` | 9 | 1 | - | 25 ns resolution at CLKDIV 1 | time stamp per edge; the host must read faster than edges arrive (4-word RX FIFO) |
 
 Programs that fit together in the 64 words, one per SM:
@@ -95,7 +96,7 @@ Programs that fit together in the 64 words, one per SM:
 |---------|-------------|-------------|
 | Required protocols concurrently | 1 | UART TX, UART RX, SPI and I2C on four SMs at once (63 of 64 words), as a system test |
 | Pulse and frequency measurement | 1- | `pulse_capture.haay` (9 words): `in cnt` at both edges of one input; the differences are the high time, low time and period in clocks (25 ns), modulo 2^24. Exact at CLKDIV 1 for pulses of at least 4 clocks high and 3 low. ISS: `test_pulse_capture.py`; RTL core: `test_pulse_capture.py`, including two SMs on one time axis and the counter wrap; lockstep |
-| Time-stamped protocol sniffer | 2 | Several SMs capture different buses and push a `cnt` value with each event, so the host can merge them on one time axis |
+| Time-stamped protocol sniffer | 1- | `uart_sniff.haay` (11 words): one word per UART byte, `[31:24]` the byte and `[23:0]` the cycle counter one tick after the start bit, with the bit timing of `uart_rx_wrap.haay`. Several SMs listen to several lines and the host merges their words by time; start bits more than one tick apart are always in order. ISS: `test_uart_sniff.py`; RTL core: `test_uart_sniff.py` (both directions of a link, merged across the counter wrap); lockstep |
 | Reprogramming while running | 1 | IMEM writes while other SMs run (isa.md 3.2); covered by lockstep |
 
 ## 5. Order of work

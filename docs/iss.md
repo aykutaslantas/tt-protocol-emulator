@@ -188,6 +188,10 @@ python -m pytest tools/tests
   (the late edge shortens the next interval by the same amount), the resolution at other
   CLKDIV values, the counter wrap, a full RX FIFO and a line that is high at the start.
   RTL tests: `test/core/test_pulse_capture.py`.
+- `test_uart_sniff.py`: `uart_sniff.haay` against the UART line of `test/common/models/uart.py`:
+  bytes and time stamps, back-to-back frames at 115200 baud with -4 % to +3 % baud error, two
+  lines merged by time, a framing error, the counter wrap, and the same sampling clocks as
+  `uart_rx_wrap.haay`. RTL tests: `test/core/test_uart_sniff.py`.
 - `test_ws2812.py`: the WS2812 LED chain model in `test/common/models/` is tested on its
   own (every timing violation is reported), then `ws2812.haay` runs on the model at chip
   level: colours, exact bit timing across LED boundaries, latch when the host pauses, and

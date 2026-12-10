@@ -218,6 +218,7 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `spi_master_v2.haay` | `spi_master.haay` with side-set for SCK and CS: 5 ticks per bit | 13 |
 | `i2c_master_v2.haay` | `i2c_master.haay` with side-set for SCL (open drain) and wrap: 9 ticks per bit | 19 |
 | `pulse_capture.haay` | Time stamps of both edges of one input (`in cnt`): pulse width, period, duty | 9 |
+| `uart_sniff.haay` | UART sniffer: `uart_rx_wrap.haay` with a time stamp (`in cnt`) in each byte's word | 11 |
 
 The UART, SPI and I2C programs produce exactly the machine code used by the RTL tests in
 `test/`, so every one of them is verified in simulation; the two wrap programs produce the
