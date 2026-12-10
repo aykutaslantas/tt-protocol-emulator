@@ -5,10 +5,9 @@ I2C master testleri (core seviyesinde, ISA v1).
 Python tarafinda kucuk bir "I2C dunyasi" var:
   - i2c_bus:    open-drain hat modeli. Bir hatti SM (pindirs) ya da slave 0'a
                 cekiyorsa hat 0, kimse cekmiyorsa pull-up ile 1.
-  - I2CSlave:   EEPROM benzeri slave (adres 0x50): register pointer yaz, sonra
-                oku/yaz. ACK/NACK verir, istenirse clock stretching yapar.
-  - I2CMonitor: hattan bagimsiz protokol cozucu: START, STOP ve (byte, ack)
-                kayitlari. Test, beklenen islem dizisini bununla karsilastirir.
+  - I2CSlave:   EEPROM benzeri slave (adres 0x50), test/common/models/i2c_eeprom.py.
+  - I2CMonitor: hattan bagimsiz protokol cozucu (ayni dosyada). Test, beklenen islem
+                dizisini bununla karsilastirir.
 SDA = pin 8 (uio[0]), SCL = pin 9 (uio[1]): open-drain icin okunabilir pin lazim.
 """
 
@@ -23,131 +22,11 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))
 from protoemu import (I2C_PROG, i2c_pinctrl, i2c_read, i2c_result,  # noqa: E402
                       i2c_start, i2c_stop, i2c_write, pack_clkdiv)
 from test_core import NSM, configure, feeder, load_program, rx_read, setup  # noqa: E402
+from models.i2c_eeprom import I2CMonitor, I2CSlave           # noqa: E402
 
 SDA, SCL = 8, 9
 ADDR = 0x50
 W, R = ADDR << 1, (ADDR << 1) | 1                   # 0xA0, 0xA1
-
-
-# ======================================================================
-# I2C slave modeli (EEPROM benzeri)
-# ======================================================================
-class I2CSlave:
-    def __init__(self, addr=ADDR, stretch=0):
-        self.addr = addr
-        self.stretch = stretch          # her byte sonunda SCL'yi kac cycle tutsun
-        self.mem = bytearray(256)
-        self.ptr = 0
-        self.sda_low = False            # slave SDA'yi 0'a cekiyor mu
-        self.scl_low = False            # slave SCL'yi 0'a cekiyor mu (stretching)
-        self.hold = 0
-        self.stretches = 0
-        self.held = 0                   # master SCL'yi biraktigi halde slave'in tuttugu cycle'lar
-        self.prev_scl, self.prev_sda = 1, 1
-        self.mode = "idle"              # idle, addr, write, read_pending, read, ignore
-        self.first_data = False
-        self.master_ack = False
-        self.nbit, self.shift, self.tx = 0, 0, 0
-
-    def _drive_tx_bit(self, i):
-        self.sda_low = not ((self.tx >> i) & 1)
-
-    def _load_tx(self):
-        self.tx = self.mem[self.ptr]
-        self.ptr = (self.ptr + 1) & 0xFF
-        self._drive_tx_bit(7)
-
-    def _got_byte(self, b):
-        if self.mode == "addr":
-            if (b >> 1) == self.addr:
-                self.sda_low = True                      # ACK
-                self.mode = "read_pending" if b & 1 else "write"
-                self.first_data = True
-            else:
-                self.sda_low = False                     # NACK
-                self.mode = "ignore"
-        else:                                            # write
-            if self.first_data:
-                self.ptr = b                             # ilk byte: register pointer
-                self.first_data = False
-            else:
-                self.mem[self.ptr] = b
-                self.ptr = (self.ptr + 1) & 0xFF
-            self.sda_low = True                          # ACK
-
-    def step(self, scl, sda):
-        """Her clock cycle'inda hattin o anki degeriyle cagrilir."""
-        if self.hold:
-            self.hold -= 1
-            if self.hold == 0:
-                self.scl_low = False
-        pscl, psda = self.prev_scl, self.prev_sda
-        self.prev_scl, self.prev_sda = scl, sda
-
-        if scl and pscl and psda and not sda:            # START (ya da repeated START)
-            self.mode, self.nbit, self.shift = "addr", 0, 0
-            self.sda_low = False
-            return
-        if scl and pscl and not psda and sda:            # STOP
-            self.mode, self.sda_low = "idle", False
-            return
-        if self.mode in ("idle", "ignore"):
-            return
-
-        if scl and not pscl:                             # SCL yukseldi: ornekle
-            self.nbit += 1
-            if self.nbit <= 8:
-                self.shift = ((self.shift << 1) | sda) & 0xFF
-            elif self.mode == "read":                    # 9. clock: master'in ACK'i
-                self.master_ack = (sda == 0)
-        elif pscl and not scl:                           # SCL dustu: sonraki biti sur
-            if self.nbit == 8 and self.mode in ("addr", "write"):
-                self._got_byte(self.shift)
-            elif self.nbit == 8 and self.mode == "read":
-                self.sda_low = False                     # master ACK versin diye birak
-            elif self.nbit == 9:
-                self.nbit, self.shift = 0, 0
-                self.sda_low = False
-                if self.stretch:
-                    self.scl_low, self.hold = True, self.stretch
-                    self.stretches += 1
-                if self.mode == "read_pending":
-                    self.mode = "read"
-                    self._load_tx()
-                elif self.mode == "read":
-                    if self.master_ack:
-                        self._load_tx()
-                    else:
-                        self.mode = "ignore"             # NACK: STOP'u bekle
-            elif self.mode == "read" and 1 <= self.nbit <= 7:
-                self._drive_tx_bit(7 - self.nbit)
-
-
-# ======================================================================
-# Protokol cozucu (bus monitor)
-# ======================================================================
-class I2CMonitor:
-    def __init__(self):
-        self.log = []
-        self.prev_scl, self.prev_sda = 1, 1
-        self.active, self.nbit, self.shift = False, 0, 0
-
-    def step(self, scl, sda):
-        pscl, psda = self.prev_scl, self.prev_sda
-        self.prev_scl, self.prev_sda = scl, sda
-        if scl and pscl and psda and not sda:
-            self.log.append("S")
-            self.active, self.nbit, self.shift = True, 0, 0
-        elif scl and pscl and not psda and sda:
-            self.log.append("P")
-            self.active = False
-        elif self.active and scl and not pscl:
-            self.nbit += 1
-            if self.nbit <= 8:
-                self.shift = (self.shift << 1) | sda
-            else:
-                self.log.append((self.shift, sda))       # (byte, ack biti)
-                self.nbit, self.shift = 0, 0
 
 
 # ======================================================================

@@ -34,10 +34,10 @@ def clkdiv(integer, frac=0):
     return (integer << 16) | (frac << 8)
 
 
-def nop_sm(clkdiv_word=clkdiv(1), start=0, **kw):
-    """Her adresi NOP olan, calisan bir SM."""
+def nop_sm(clkdiv_word=clkdiv(1), start=0, fill=NOP, **kw):
+    """Her adresi ayni kelime (varsayilan NOP) olan, calisan bir SM."""
     sm = Sm(**kw)
-    sm.imem_write(0, [NOP] * iss.IMEM_WORDS)
+    sm.imem_write(0, [fill] * iss.IMEM_WORDS)
     sm.set_clkdiv(clkdiv_word)
     sm.set_pinctrl(start << 17)
     sm.step()                    # kapaliyken bir clock: pc <- start_addr
@@ -151,8 +151,7 @@ def test_nop_executes_every_tick():
 
 def test_delay_reserved_opcode_16_ticks():
     """isa.md 5.8: 0xFF00 16 tick bekler (1 execute + 15 delay)."""
-    sm = nop_sm(clkdiv(1))
-    sm.imem_write(0, [0xFF00] * iss.IMEM_WORDS)
+    sm = nop_sm(clkdiv(1), fill=0xFF00)
     states = sm.run(48)
     exec_cycles = [i + 1 for i, st in enumerate(states) if st.executed]
     assert exec_cycles == [1, 17, 33]
@@ -161,8 +160,7 @@ def test_delay_reserved_opcode_16_ticks():
 
 def test_delay_counts_ticks_not_clocks():
     """isa.md 3.3: delay sayaci tick'lerde azalir; clkdiv 3 ve delay 2 -> 9 clock'ta bir execute."""
-    sm = nop_sm(clkdiv(3))
-    sm.imem_write(0, [0xF200] * iss.IMEM_WORDS)
+    sm = nop_sm(clkdiv(3), fill=0xF200)
     exec_cycles = [i + 1 for i, st in enumerate(sm.run(30)) if st.executed]
     assert exec_cycles == [3, 12, 21, 30]
 
@@ -175,8 +173,7 @@ def test_pc_wraps_modulo_64():
 
 def test_disabled_pc_follows_start_addr():
     """isa.md 3.6: kapaliyken pc her clock start_addr; delay temizlenir."""
-    sm = nop_sm(clkdiv(1))
-    sm.imem_write(0, [0xF500] * iss.IMEM_WORDS)
+    sm = nop_sm(clkdiv(1), fill=0xF500)
     sm.run(2)
     assert sm.state.delay > 0
     sm.enable(False)
@@ -420,6 +417,51 @@ def test_in_reserved_source_reads_zero():
     sm.isr = 0b1
     sm.enable()
     assert execute(sm, 1, pins=0xFFFF).isr == 0b1000
+
+
+IN_CNT = 0x2000 | (0b010 << 5)            # in cnt, n (assembler'da henuz yok)
+
+
+def cnt_sm(*words, clk=clkdiv(1)):
+    sm = Sm(input_latency=0)
+    sm.set_clkdiv(clk)
+    sm.set_pinctrl(pinctrl(in_shiftdir=1))
+    sm.imem_write(0, list(words) + [0x0000 | len(words)])     # sonda halt
+    sm.enable()
+    return sm
+
+
+def test_in_cnt_reads_cycle_cnt_input():
+    """IN kaynak 010: ortak cycle sayaci, step()'e disaridan verilir."""
+    sm = cnt_sm(IN_CNT | 24)
+    assert sm.step(cycle_cnt=0x12_3456).isr == 0x12_3456
+
+
+def test_in_cnt_is_24_bits():
+    """Sayac 24 bit: in cnt, 32 ust 8 biti 0 okur."""
+    sm = cnt_sm(IN_CNT | 0)
+    assert sm.step(cycle_cnt=0xFFFF_FFFF).isr == 0x00FF_FFFF
+
+
+def test_in_cnt_default_is_zero():
+    sm = cnt_sm(IN_CNT | 8)
+    sm.isr = 0xFF
+    assert sm.step().isr == 0xFF00
+
+
+def test_in_cnt_value_of_executing_clock():
+    """Okunan deger IN'in execute oldugu clock'taki deger: delay ve divider'da
+    gecen clock'larin degeri okunmaz."""
+    sm = cnt_sm(IN_CNT | 24 | (2 << 8), IN_CNT | 24, clk=clkdiv(3))
+    cnt, got = 100, []
+    for _ in range(40):
+        st = sm.step(cycle_cnt=cnt)
+        if st.executed and len(got) < 2:
+            got.append((cnt, st.isr & 0xFF_FFFF))
+        cnt += 1
+    (c0, v0), (c1, v1) = got
+    assert (v0, v1) == (c0, c1)
+    assert c1 - c0 == 3 * 3                   # 1 + 2 delay tick, tick basina 3 clock
 
 
 def test_in_shift_right_byte_lands_in_top():
@@ -797,3 +839,78 @@ def test_wrap_top_stalls_as_usual():
     assert all(st.pc == 1 for st in states[1:]) and all(st.stalled for st in states[1:])
     st = sm.step(1 << 3)
     assert st.executed and st.pc == 0
+
+
+# ======================================================================
+# 9. Calisirken instruction memory yazma (isa.md 3.2)
+# ======================================================================
+def word(text):
+    return asm.assemble(text).words[0]
+
+
+def loaded_sm(source):
+    """Programi yukler, iki clock kapali tutar (kopya alinir); SM henuz kapali."""
+    sm = Sm(input_latency=0)
+    sm.imem_write(0, asm.assemble(source).words)
+    sm.set_clkdiv(clkdiv(1))
+    sm.step()
+    sm.step()
+    return sm
+
+
+def test_imem_write_at_current_address_keeps_old_word():
+    """isa.md 3.2: SM'in bulundugu adrese yazmak (stall'daki instruction dahil) o anki
+    instruction'i degistirmez; yeni kelime o adrese bir sonraki gidiste kullanilir."""
+    sm = loaded_sm("top: wait 1 gpio 0\n set x, 5\n jmp top")
+    sm.enable()
+    assert all(st.stalled and st.pc == 0 for st in sm.run(3, pins=0))
+    sm.imem_write(0, word("set x, 7"))
+    st = sm.step(1)                          # eski kelime: WAIT gecer
+    assert (st.executed, st.pc, st.x) == (True, 1, 0)
+    st = execute(sm, 3)                      # set x, 5 ; jmp top ; yeni kelime: set x, 7
+    assert (st.pc, st.x) == (1, 7)
+
+
+def test_imem_write_on_move_clock_keeps_old_word():
+    """isa.md 3.2: SM'in bir adrese gectigi clock'ta o adres yazilirsa SM eski kelimeyi alir."""
+    sm = loaded_sm("set x, 1\n set x, 2\nend: jmp end")
+    sm.enable()
+    sm.imem_write(1, word("set x, 9"))       # ayni kenarda: pc 0 -> 1
+    st = sm.step()
+    assert (st.executed, st.pc, st.x) == (True, 1, 1)
+    assert sm.step().x == 2                  # eski kelime
+
+
+def test_imem_write_one_clock_before_move_takes_effect():
+    """isa.md 3.2: bir clock once yazilan adres, SM oraya gecerken yeni kelimeyle okunur."""
+    sm = loaded_sm("set x, 1\n set x, 2\nend: jmp end")
+    sm.imem_write(1, word("set x, 9"))
+    sm.step()                                # kapali: yazma bu kenarda
+    sm.enable()
+    sm.step()                                # pc 0 -> 1, yeni kelime okunur
+    assert sm.step().x == 9
+
+
+def test_imem_write_unreached_address_no_effect():
+    """isa.md 3.2: SM'in ugramadigi adrese yazmanin etkisi yok."""
+    sm = loaded_sm("loop: set x, 1\n jmp loop\n set x, 3")
+    sm.enable()
+    sm.run(3)
+    sm.imem_write(2, word("set x, 9"))
+    assert {st.x for st in sm.run(20)} == {1}
+
+
+def test_imem_write_start_addr_while_disabled():
+    """isa.md 3.2: kapaliyken start_addr'a yazilan kelime bir sonraki clock okunur.
+    Ayni clock'ta acilan SM eski kelimeyi calistirir, bir clock sonra acilan yenisini."""
+    sm = loaded_sm("set x, 1\nend: jmp end")
+    sm.imem_write(0, word("set x, 9"))
+    sm.step()                                # yazma + kopya (eski) ayni kenarda
+    sm.enable()
+    assert sm.step().x == 1
+    sm = loaded_sm("set x, 1\nend: jmp end")
+    sm.imem_write(0, word("set x, 9"))
+    sm.step()
+    sm.step()                                # kopya artik yeni kelime
+    sm.enable()
+    assert sm.step().x == 9

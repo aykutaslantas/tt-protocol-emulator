@@ -9,8 +9,7 @@ Python tarafi:
                SCK icin 0 varsayiyoruz (mode 0 bos seviyesi).
                Mode 0 kurallarini her cycle denetler: SCK yukselirken MOSI
                degismemeli, CS kenarlarinda SCK 0 olmali.
-  - SPISlave:  kucuk bir "SPI flash": 0x02 adr data... (yaz), 0x03 adr ... (oku).
-               Her CS penceresindeki MOSI byte'larini transactions'a kaydeder.
+  - SPISlave:  kucuk bir "SPI flash" (test/common/models/spi_flash.py).
 Pinler: MOSI = 0 (uo_out[0]), MISO = 3 (ui_in[3]), SCK = 8 (uio[0]), CS = 9 (uio[1]).
 CS bir uio pininde: reset'ten programin ilk komutuna kadar high-Z + pull-up = pasif.
 (uo_out pininde olsaydi bu surede 0 = aktif olurdu.)
@@ -29,57 +28,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))
 from protoemu import (SPI_PROG, pack_clkdiv, spi_init, spi_pinctrl,  # noqa: E402
                       spi_xfer)
 from test_core import NSM, configure, feeder, load_program, rx_read, setup  # noqa: E402
+from models.spi_flash import SPISlave                         # noqa: E402
 
 MOSI, MISO, SCK, CS = 0, 3, 8, 9
 SPI_PINS = (1 << MOSI) | (1 << SCK) | (1 << CS)
-
-
-# ======================================================================
-# SPI slave modeli (mode 0, kucuk bir flash)
-# ======================================================================
-class SPISlave:
-    def __init__(self):
-        self.mem = bytearray(256)
-        self.transactions = []          # her CS penceresinde gelen MOSI byte'lari
-        self.miso = 0
-        self.prev_cs, self.prev_sck = 1, 0
-        self.cur = []
-        self.nbit, self.shift, self.tx = 0, 0, 0
-        self.state, self.cmd, self.ptr = "cmd", 0, 0
-
-    def _handle(self, b):
-        """Bir byte geldi: bir sonraki gonderilecek byte'i (tx) hazirla."""
-        if self.state == "cmd":
-            self.cmd, self.state, self.tx = b, "addr", 0
-        elif self.state == "addr":
-            self.ptr, self.state = b, "data"
-            self.tx = self.mem[self.ptr] if self.cmd == 0x03 else 0
-        else:
-            if self.cmd == 0x02:
-                self.mem[self.ptr] = b
-                self.tx = 0
-            self.ptr = (self.ptr + 1) & 0xFF
-            if self.cmd == 0x03:
-                self.tx = self.mem[self.ptr]
-
-    def step(self, cs, sck, mosi):
-        if self.prev_cs and not cs:                      # CS dustu: yeni islem
-            self.cur, self.nbit, self.shift = [], 0, 0
-            self.state, self.tx = "cmd", 0
-            self.miso = 0
-        elif not self.prev_cs and cs:                    # CS kalkti: islem bitti
-            self.transactions.append(self.cur)
-        elif not cs:
-            if sck and not self.prev_sck:                # yukselen kenar: MOSI'yi oku
-                self.shift = ((self.shift << 1) | mosi) & 0xFF
-                self.nbit += 1
-                if self.nbit == 8:
-                    self.cur.append(self.shift)
-                    self._handle(self.shift)
-                    self.nbit, self.shift = 0, 0
-            elif not sck and self.prev_sck:              # dusen kenar: sonraki MISO biti
-                self.miso = (self.tx >> (7 - self.nbit)) & 1
-        self.prev_cs, self.prev_sck = cs, sck
 
 
 # ======================================================================

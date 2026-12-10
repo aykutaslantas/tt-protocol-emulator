@@ -23,7 +23,9 @@ command line also uses the assembler, `tools/asm.py`). It is tested with Python 
 | EXECCTRL fields and program wrap | 3.8, 9.6 |
 | Fractional clock divider | 3.1 |
 | Execution, delay, stall, enable and disable | 3.2 - 3.6 |
+| Instruction register (the SM's copy of the word at `pc`) and IMEM writes while the SM runs | 3.2 |
 | All instructions, including reserved opcodes, sources and destinations | 4, 5 |
+| IN source 010 (`in cnt`): the shared cycle counter, an input of `step()` | 5.3 |
 | Shift directions and a bit count of 0 | 6 |
 | TX and RX FIFOs, overflow flags | 7, 9.2 |
 | Input synchronizer and output register latency | 3.7 |
@@ -36,11 +38,15 @@ models them, see `tools/tests/test_iss_programs.py`).
 
 One call of `step()` is one rising clock edge.
 
-- Host calls made between two `step()` calls (`set_clkdiv`, `set_pinctrl`, `set_execctrl`, `enable`,
-  `tx_push`, `rx_pop`, `clear_tx_overflow`, `clear_rx_overflow`) act like a host register
+- Host calls made between two `step()` calls (`imem_write`, `set_clkdiv`, `set_pinctrl`,
+  `set_execctrl`, `enable`, `tx_push`, `rx_pop`, `clear_tx_overflow`, `clear_rx_overflow`) act like a host register
   written before the edge, or a request sampled at the edge: the SM uses the new value on
   the next `step()`.
 - The `pins` argument of `step()` is the value at the inputs at that edge.
+- The `cycle_cnt` argument of `step()` is the value of the core's shared cycle counter in
+  that clock, which `in cnt` reads (default 0). The counter is an input, like the pins: it
+  is shared by the four SMs and also counts the clocks in which the model is not stepped,
+  such as reset and program loading.
 - `step()` returns the register values after the edge as a `State`.
 
 The two latencies of isa.md Section 3.7 are parameters:
@@ -99,6 +105,15 @@ guessing a behaviour.
 Executing an instruction memory address that was never written raises `IssError`: on
 the chip its content would be undefined.
 
+Like the chip, the model keeps a copy of the word at `pc` (isa.md 3.2). The copy is read
+when the SM moves to an address and on every clock while the SM is disabled, and it sees
+the memory as it was before the edge: a word written on the same clock is not in the copy.
+So a write to the address the SM is at, or to the address it moves to on that clock, takes
+effect only on the SM's next visit. `imem_write` updates `sm.imem` at once; only the copy
+follows the edge. If the copy was taken before the address was ever written (the SM was
+enabled on the clock right after the first load, which an SPI host cannot do), the model
+reads the memory when the instruction executes; on the chip the result would be undefined.
+
 ## Command line
 
 ```
@@ -147,7 +162,10 @@ python -m pytest tools/tests
   decoding, clock divider, delay and stall, every instruction and its corner cases, FIFO
   interactions, input and output latency, the reaction time and minimum pulse width of
   Section 3.7, and every rule of program wrap (Section 3.8: jumps, delay and stall at the
-  wrap point, `wrap_bottom` above `wrap_top`, one-instruction loops, EXECCTRL fields).
+  wrap point, `wrap_bottom` above `wrap_top`, one-instruction loops, EXECCTRL fields), and
+  IMEM writes while the SM runs (Section 3.2: the address the SM is at, the address it moves
+  to on the same clock or one clock later, an unreached address, `start_addr` while
+  disabled).
 - `test_iss_programs.py`: the programs in `tools/programs/` run on the model at chip
   level against device models written from the program headers: a UART receiver and
   transmitter (including back-to-back frames at -4.5 % and +3.5 % baud error and a framing
@@ -169,3 +187,48 @@ python -m pytest tools/tests
 
 The tests were checked by mutation: each rule of the model was broken on purpose, one at
 a time, and the tests failed for every change that alters observable behaviour.
+
+## Lockstep with the RTL
+
+`test/lockstep/` runs the RTL core (`src/core.v`: four SMs, the shared instruction memory,
+the FIFOs and the registered pin outputs) and four instances of the model side by side.
+Both get the same program, configuration, input pins and host traffic, and after every
+clock edge the test compares, for each SM:
+
+- the decisions before the edge: tick, execute and stall;
+- the registers after the edge: `pc`, `x`, `osr`, `isr`, `pins`, `pindirs` and the delay
+  counter;
+- the FIFO levels and overflow flags, and the RX word the host reads;
+- the shared cycle counter, against the test's own count of clock edges since reset; the
+  same count is the `cycle_cnt` input of the four models;
+- the core's registered `pins_out` and `pins_driven`, against the outputs of the four
+  models merged by the rule of isa.md 8.4.
+
+The model runs with `input_latency=0`, because the core receives synchronized inputs (the
+synchronizer is in `src/project.v`), and with `output_latency=1`, which matches the core's
+output register.
+
+```
+cd test/lockstep && make                  # random seed, printed at the start
+LOCKSTEP_SEED=1234 make                   # repeat a run
+LOCKSTEP_RUNS=50 LOCKSTEP_CYCLES=10000 make
+```
+
+| Test | Stimulus |
+|------|----------|
+| `test_random_programs` | 64 random instruction words (one in ten fully random, so reserved opcodes, sources and destinations occur), random CLKDIV, PINCTRL and EXECCTRL per SM, SMs disabled and reconfigured at random times, and IMEM writes while the SMs run, aimed at each SM's `pc`, `pc + 1` and `wrap_bottom` |
+| `test_example_programs` | The programs in `tools/programs/`, several at a time at their own base addresses, with their entry points and EXECCTRL values |
+
+Both tests drive random input pins and switch the host traffic between phases: normal, no
+TX words (blocking PULL waits, non-blocking PULL takes `x`), no RX reads (blocking PUSH
+waits, non-blocking PUSH overflows) and flooding. Each test counts the situations that
+occurred and fails if a required one never did, so a change to the stimulus cannot quietly
+remove coverage. On a difference the test stops and prints the seed, the clock, the field,
+both values, the SM's configuration and the last 12 clocks with the instructions executed.
+
+The lockstep was checked against the RTL by mutation: 16 changes to `src/sm.v`,
+`src/fifo.v` and `src/core.v` (wrap, jump conditions, delay, shift directions, stalls,
+non-blocking PULL, pin groups, relative WAIT pins, the fractional divider, the instruction
+register, FIFO overflow and pin merging), each made in a copy of the RTL. Every one was
+reported. It also reports the version of the model before the instruction register was
+added, at the first IMEM write to an address an SM was waiting at.

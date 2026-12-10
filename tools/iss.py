@@ -41,6 +41,7 @@ IMEM_WORDS = 64
 FIFO_DEPTH = 4
 MASK32 = 0xFFFF_FFFF
 MASK16 = 0xFFFF
+MASK24 = 0xFF_FFFF
 
 # Opcode'lar (isa.md 4.2)
 OP_JMP, OP_WAIT, OP_IN, OP_OUT, OP_PULLPUSH, OP_SET = 0x0, 0x1, 0x2, 0x3, 0x4, 0x7
@@ -245,6 +246,10 @@ class Sm:
         self._sync = deque([0] * self.input_latency)
         self.pad_out = 0
         self.pad_oe = 0
+        # Instruction register (isa.md 3.2): pc'deki kelimenin kopyasi. SM bir adrese
+        # gecerken ya da kapaliyken her clock okunur; RTL'de reset'siz, model None ile baslar.
+        self._instr = None
+        self._written = {}                     # bu clock'ta yazilan adresler -> eski kelime
         self.cycle = 0
         self._host = self._no_host_ops()
         self._last = None
@@ -257,13 +262,16 @@ class Sm:
     # Host tarafi (register yazmalari ve FIFO erisimi)
     # ------------------------------------------------------------------
     def imem_write(self, addr, words):
-        """IMEM_WRITE: addr'den itibaren kelimeleri yazar (adres artarak)."""
+        """IMEM_WRITE: addr'den itibaren kelimeleri yazar (adres artarak). Yazma bu
+        clock'un kenarinda etkili olur (isa.md 3.2): SM'in ayni kenarda aldigi kopya
+        eski kelimedir. self.imem yeni degeri hemen gosterir."""
         if isinstance(words, int):
             words = [words]
         for i, w in enumerate(words):
             a = addr + i
             if not 0 <= a < IMEM_WORDS:
                 raise ValueError(f"imem address {a} out of range 0..{IMEM_WORDS - 1}")
+            self._written.setdefault(a, self.imem[a])
             self.imem[a] = w & 0xFFFF
 
     def set_clkdiv(self, word):
@@ -319,7 +327,9 @@ class Sm:
     # ------------------------------------------------------------------
     # Bir clock
     # ------------------------------------------------------------------
-    def step(self, pins=0):
+    def step(self, pins=0, cycle_cnt=0):
+        """Bir clock. cycle_cnt: core'daki ortak sayacin bu clock'taki (kenar oncesi)
+        degeri; pinler gibi disaridan gelen bir giris, `in cnt` bunu okur."""
         cfg_div = self.clkdiv
         cfg_pin = self.pinctrl
         cfg_exec = self.execctrl
@@ -337,6 +347,7 @@ class Sm:
             self.pc = cfg_pin.start_addr
             self.delay = 0
             self.divider.hold()
+            self._instr = self._read_before_edge(self.pc)   # isa.md 3.2: her clock
         else:
             tick = self.divider.edge(cfg_div)
             if tick:
@@ -348,7 +359,10 @@ class Sm:
                         stalled = True       # isa.md 3.4: hicbir sey degismez
                     else:
                         executed = True
-                        tx_pop, rx_push = self._execute(instr, cfg_pin, cfg_exec, pins_in)
+                        tx_pop, rx_push = self._execute(instr, cfg_pin, cfg_exec, pins_in,
+                                                                cycle_cnt)
+                        # isa.md 3.2: yeni pc'deki kelime ayni kenarda okunur
+                        self._instr = self._read_before_edge(self.pc)
 
         # FIFO'lar ayni kenarda (isa.md 7.1)
         h = self._host
@@ -357,6 +371,7 @@ class Sm:
         self.rx.edge(write=rx_push is not None, wdata=rx_push or 0,
                      read=h["rx_read"], clear_overflow=h["clear_rx"])
         self._host = self._no_host_ops()
+        self._written.clear()
 
         new_out, new_oe = self._drive(cfg_pin)
         if self.output_latency:
@@ -401,8 +416,17 @@ class Sm:
         oe = self.pindirs & (cfg_pin.out_mask | cfg_pin.set_mask)
         return self.pins & oe, oe
 
+    def _read_before_edge(self, addr):
+        """Kenar oncesi imem icerigi: bu clock'ta yazilan adres icin eski kelime."""
+        return self._written.get(addr, self.imem[addr])
+
     def _fetch(self):
-        word = self.imem[self.pc]
+        word = self._instr
+        if word is None:
+            # Kopya tanimsiz: kopya alinirken adres hic yazilmamisti. RTL'de instr_q X olurdu;
+            # SPI uzerinden olamaz (yazma ile acma arasinda en az bir frame var). Model o
+            # durumda bellegi okur; hic yuklenmemis adres yine hata verir.
+            word = self.imem[self.pc]
         if word is None:
             raise IssError(f"instruction at address {self.pc} was never loaded")
         return word
@@ -432,7 +456,7 @@ class Sm:
             return self.rx.full if is_push else self.tx.empty
         return False
 
-    def _execute(self, instr, cfg_pin, cfg_exec, pins_in):
+    def _execute(self, instr, cfg_pin, cfg_exec, pins_in, cycle_cnt=0):
         """Instruction'in butun etkileri bu kenarda, birlikte (isa.md 3.2).
         Donus: (tx_pop, rx_push); rx_push None ya da RX FIFO'ya itilen kelime."""
         opcode = (instr >> 12) & 0xF
@@ -468,6 +492,8 @@ class Sm:
                 value = pins_in >> cfg_pin.in_base   # sarmaz: 15 ustu 0 (zero-extend)
             elif src == 0b001:
                 value = self.x
+            elif src == 0b010:
+                value = cycle_cnt & MASK24           # cnt: 24 bit, ust 8 bit 0
             else:
                 value = 0                            # null ve rezerve kaynaklar
             bits = value & _mask(n)
