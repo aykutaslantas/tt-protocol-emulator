@@ -1,0 +1,34 @@
+; pulse_capture.haay - time stamps of both edges of one input (pulse width, period, duty)
+;
+; Every edge of the input pin gives one RX word:
+;   [31:24] 0x00 for a rising edge, 0x01 for a falling edge
+;   [23:0]  the shared cycle counter (docs/isa.md, Section 2.3), in system clocks
+; High time = falling - rising, period = rising - previous rising, both modulo 2^24 clocks
+; (0.42 s at 40 MHz). Both edges are read the same number of ticks after the WAIT that
+; sees them, so the differences are exact; the input synchronizer delays every edge alike.
+;
+; Configuration (PINCTRL):
+;   in_base  = input pin   (wait refers to this pin)
+;   in_shiftdir = 1        (shift left: the marker ends up above the 24 counter bits)
+;   OUT and SET groups unused (out_count = 0, set_count = 0)
+; EXECCTRL: from the assembler (wrap).
+; CLKDIV: the resolution. At CLKDIV 1 an edge is seen in the clock it reaches the SM, and
+; pulses of at least 4 clocks high and 3 clocks low are measured exactly (100 ns and
+; 75 ns at 40 MHz). At CLKDIV n both limits and the resolution are n times longer.
+; Host: RX_READ, one word per edge. The RX FIFO holds 4 words: the host must read faster
+; than the edges arrive. A word that does not fit is dropped and the RX overflow bit in
+; STATUS is set, so a lost edge is always visible.
+
+.define SIG 0                   ; relative pin: in_base
+
+        set x, 1                ; marker of a falling edge, stays in x
+        wait 0 pin SIG          ; start at a low level: the first word is a rising edge
+.wrap_target
+        wait 1 pin SIG          ; rising edge
+        in cnt, 24              ; ISR = time (ISR is 0 after the last push)
+        push noblock            ; [31:24] = 0x00: rising
+        in x, 8                 ; ISR = 0x01, prepared before the falling edge
+        wait 0 pin SIG          ; falling edge
+        in cnt, 24              ; ISR = 0x01 << 24 | time
+        push noblock
+.wrap
