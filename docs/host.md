@@ -73,14 +73,43 @@ STATUS read and then writes the TX FIFO, both safe for the same STATUS value (th
 can only fill and the TX FIFO only empty in between). For SPI, `n_rx` is one less than the
 number of words, because the init word has no answer.
 
-Register values: `clkdiv(integer, frac)`, `clkdiv_for(clk_hz, tick_hz)` (nearest 1/256
-clock), `pinctrl(...)` (isa.md Section 9.4, all groups empty by default) and
+Register values: `clkdiv(integer, frac)`, `clkdiv_for(clk_hz, tick_hz, up=False)` (nearest
+1/256 clock; `up=True` never ticks faster than `tick_hz`, for limits such as the I2C clock), `pinctrl(...)` (isa.md Section 9.4, all groups empty by default) and
 `execctrl(program, side_base=0, release_on_disable=False)` (wrap and side-set fields from
 the program module, the side-set pins chosen by the host). STATUS fields: `tx_full`,
 `tx_empty`, `tx_overflow`, `rx_empty`, `rx_full`, `rx_overflow`, each `(status, sm)`.
 
 Errors are `ValueError` for a value out of range and `ProtoEmuError` for the chip state
 (running SM, overflow, a FIFO that does not move within `max_polls` STATUS reads).
+
+## Protocol helpers
+
+`host/protoemu_protocols.py` configures one SM for one program and turns the program's
+host words (in the header of each `.haay` file) into calls. Load the program first and
+create the objects while the SMs are stopped; then start the SMs, together if needed.
+
+| Class | Programs | Calls |
+|-------|----------|-------|
+| `UartTx(emu, sm, program, pin, baud)` | `uart_tx`, `uart_tx_wrap` | `write(data)` |
+| `UartRx(emu, sm, program, pin, baud)` | `uart_rx`, `uart_rx_wrap` | `read(n)` |
+| `SpiMaster(emu, sm, program, mosi, sck, miso, div=1)` | `spi_master`, `spi_master_v2`, `spi_mode1` to `spi_mode3` | `transfer(data)`: one CS window, returns the bytes read |
+| `I2cMaster(emu, sm, program, sda, freq=100_000)` | `i2c_master`, `i2c_master_fast`, `i2c_master_v2` | `probe(addr)`, `write(addr, data)`, `read(addr, n)`, `write_read(addr, data, n)` |
+
+Pins follow the program headers: CS is `sck + 1`, SCL is `sda + 1`, and CS, SDA and SCL
+must be uio pins with pull-ups. For programs with side-set the helper sets the side-set
+base in EXECCTRL (and `release_on_disable` for I2C). The I2C divider is rounded up, so
+SCL never runs above `freq`. A missing ACK raises `I2cNack` after the STOP.
+
+```python
+import i2c_master_v2
+from protoemu_protocols import I2cMaster
+
+emu.load(i2c_master_v2)
+i2c = I2cMaster(emu, 1, i2c_master_v2, sda=8, freq=400_000)
+emu.start(1)
+i2c.write(0x50, b"\x20\x5a\xa5")             # EEPROM address 0x20
+print(i2c.write_read(0x50, b"\x20", 2))
+```
 
 ## Throughput
 
@@ -104,4 +133,8 @@ test runs it in a thread with cocotb's `bridge` and `resume`, and every `xfer` d
 SPI frame in the simulation. Tests: the example above with a message longer than the TX
 FIFO, a UART loopback with two programs at two addresses (wrap from the module's
 EXECCTRL), `configure` on a running SM, and an SPI flash write and read with `transfer`
-whose chip-select windows are longer than the FIFOs.
+whose chip-select windows are longer than the FIFOs. The helpers run there as well: UART loopback
+with `UartTx`/`UartRx`, an SPI flash with `SpiMaster` on `spi_master_v2` at 8 MHz, and an I2C
+EEPROM with `I2cMaster` on `i2c_master_v2` at 400 kHz, with the Fast-mode bus timing
+measured at the pads. `host/tests/test_protoemu_protocols.py` checks the helpers' host words
+against the encoders of the test benches and the CLKDIV values in the program headers.
