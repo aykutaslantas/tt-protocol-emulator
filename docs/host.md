@@ -1,0 +1,89 @@
+# Host library
+
+`host/protoemu_host.py` drives the chip from the RP2350 on the demo board (MicroPython) or
+from any Python host. It builds the SPI frames of the host interface
+([info.md](info.md), Host interface; [isa.md](isa.md), Section 3.7) and handles flow
+control through STATUS. It does not touch pins itself: every frame goes through a
+transport object, so the same code runs on the board, against the simulated chip and in
+unit tests.
+
+## Transport
+
+A transport is any object with one method:
+
+```python
+transport.xfer(data: bytes) -> bytes
+```
+
+`xfer` sends `data` in one CS_n-low period (SPI mode 0, MSB first) and returns the bytes
+read on MISO, one per byte sent. The timing rules (SCK limits, CS_n high for at least two
+clocks between frames) are in isa.md Section 3.7.
+
+## Programs
+
+Programs come from the assembler as MicroPython modules:
+
+```
+python tools/asm.py -f module tools/programs/uart_tx.haay -o uart_tx.py
+```
+
+The module holds `BASE`, `WORDS`, `LABELS` and `EXECCTRL` (and the side-set base shift
+for programs with `.side_set`). Copy it to the board next to `protoemu_host.py`.
+
+## Example: UART transmitter
+
+```python
+import uart_tx
+from protoemu_host import ProtoEmu, clkdiv_for, pinctrl
+
+emu = ProtoEmu(transport)
+emu.check_link()                          # STATUS after reset: all FIFOs empty
+emu.load(uart_tx)                         # IMEM_WRITE at uart_tx.BASE
+emu.configure(0, clkdiv_for(40_000_000, 8 * 115200),
+              pinctrl(out_base=0, out_count=1, set_base=0, set_count=1,
+                      start_addr=uart_tx.LABELS["entry"]))
+emu.start(0)
+emu.send(0, b"Hi")
+```
+
+These calls send exactly the frames of the UART example in info.md; the unit tests check
+this against the table in that file.
+
+## API
+
+| Call | Frames | Notes |
+|------|--------|-------|
+| `imem_write(addr, words)` | `01` | Range checked against the 64-word memory |
+| `reg_write(reg, value)`, `reg_read(reg)` | `02`, `03` | `REG_CTRL`, `REG_STATUS`, `REG_CLKDIV(n)`, `REG_PINCTRL(n)`, `REG_EXECCTRL(n)` |
+| `tx_bytes(sm, data)`, `tx_words(sm, words)` | `1n`, `2n` | No flow control: use `send` |
+| `rx_read(sm, n)` | `3n` | Words beyond the FIFO contents read as 0: use `receive` |
+| `status()`, `check_link()` | `03 01` | `check_link` expects `0x0000F0F0` |
+| `load(program)` | `01` | At the module's `BASE`: jump targets are absolute |
+| `configure(sm, clkdiv, pinctrl, execctrl=0)` | `03 00`, `02` x 3 | Refuses a running SM (isa.md Section 9.5) |
+| `start(*sms)`, `stop(*sms)` | `03 00`, `02 00` | Read-modify-write of CTRL; the SMs given start in the same clock |
+| `send(sm, data, words=False)` | `03 01`, `1n`/`2n` | Four items into an empty TX FIFO, one into a FIFO that is not full; never overflows |
+| `receive(sm, n)` | `03 01`, `3n` | Four words from a full RX FIFO, one from a FIFO that is not empty; RX overflow raises |
+| `clear_overflow(sm)` | `02 01` | Write 1 to clear both overflow flags |
+
+Register values: `clkdiv(integer, frac)`, `clkdiv_for(clk_hz, tick_hz)` (nearest 1/256
+clock), `pinctrl(...)` (isa.md Section 9.4, all groups empty by default) and
+`execctrl(program, side_base=0, release_on_disable=False)` (wrap and side-set fields from
+the program module, the side-set pins chosen by the host). STATUS fields: `tx_full`,
+`tx_empty`, `tx_overflow`, `rx_empty`, `rx_full`, `rx_overflow`, each `(status, sm)`.
+
+Errors are `ValueError` for a value out of range and `ProtoEmuError` for the chip state
+(running SM, overflow, a FIFO that does not move within `max_polls` STATUS reads).
+
+## Throughput
+
+Every `send` and `receive` step costs a STATUS read (6 bytes) and a data frame. The SM
+FIFOs hold 4 words, so a protocol whose SM consumes or produces words faster than the
+host can run these frames needs a fast transport. A bit-banged transport in MicroPython
+is enough for loading, configuration and slow protocols.
+
+## Tests
+
+`host/tests/test_protoemu_host.py` (pytest, CPython) runs the library against a model of
+the host interface that records every frame: the info.md example frame by frame, frame
+formats, register encodings (PINCTRL against the encoder of the test benches, EXECCTRL
+against the assembler), configuration rules and flow control without overflow.
