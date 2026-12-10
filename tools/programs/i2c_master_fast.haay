@@ -1,0 +1,65 @@
+; i2c_master_fast.haay - I2C master for Fast-mode (400 kHz): same commands as i2c_master.haay
+;
+; Differs from i2c_master.haay only in the bit loop: SCL is low for 6 ticks and high for
+; 4 ticks (5 and 5 there). At 400 kHz a 5/5 split gives t_LOW = 1.25 us, below the
+; Fast-mode minimum of 1.3 us; 6/4 gives t_LOW = 1.5 us and t_HIGH = 1.0 us (minimum 0.6 us).
+; START and STOP are unchanged (5 ticks per phase: t_HD;STA, t_SU;STA, t_SU;STO = 1.25 us
+; and more, minimum 0.6 us). For Standard-mode (100 kHz) use i2c_master.haay: there the
+; 6/4 split would leave t_HIGH at exactly the 4.0 us minimum.
+;
+; Configuration (PINCTRL):
+;   SDA = out_base = in_base     (out_count = 1, out_shiftdir = 1: MSB first)
+;   SCL = SDA + 1 = set_base     (set_count = 1)
+;   in_shiftdir = 1              (received bits enter the ISR at bit 0)
+;   SDA and SCL must be on uio pins (8..15) and need external pull-ups.
+; Open drain: the pin values stay 0 and only pindirs drives the lines:
+;   pindirs 1 = pull the line low, pindirs 0 = release it (the pull-up makes it 1).
+; CLKDIV 10 at 40 MHz -> 400 kHz (10 ticks per bit: SCL 6 ticks low, 4 ticks high).
+; The WAIT on the released SCL sees the line 3 clocks after the release (output register
+; + input synchronizer, isa.md 3.7); from CLKDIV 4 up this fits inside one tick.
+; Timing measured on the ISS and the RTL against the Fast-mode limits: tools/i2c_timing.py.
+;
+; Host command words (TX_WORDS, MSB first): as i2c_master.haay
+;   [31:30] op: 00 BYTE, 10 START, 11 STOP
+;   [29:..] bits shifted to OUT PINDIRS in order (1 = pull SDA low)
+;   BYTE: sends 9 bits (8 data + ACK) and samples SDA at the same time. The RX FIFO
+;         receives the 9 sampled bits: [8:1] data, [0] ACK (0 = ACK).
+
+.define SCL 1                   ; relative pin: SDA + 1 (relative to in_base)
+.define RELEASE 0               ; SET pindirs: release SCL
+.define LOW 1                   ; SET pindirs: pull SCL low
+
+; --- decode the command ---
+top:
+        pull block              ; command word
+        out x, 1                ; op[31]
+        jmp !x, byte            ; 0x -> BYTE
+        out x, 1                ; op[30]
+        jmp !x, start           ; 10 -> START, 11 -> STOP
+; --- STOP (entered with SCL low) ---
+        out pindirs, 1 [4]      ; pull SDA low (host: 1)
+        set pindirs, RELEASE [4] ; release SCL
+        wait 1 pin SCL [4]      ; SCL really high (clock stretching)
+        out pindirs, 1 [4]      ; release SDA (host: 0) -> STOP
+        jmp top
+; --- START / repeated START ---
+start:
+        out pindirs, 1 [4]      ; release SDA (host: 0)
+        set pindirs, RELEASE [4] ; release SCL
+        wait 1 pin SCL [4]      ; SCL really high
+        out pindirs, 1 [4]      ; pull SDA low (host: 1) -> START
+        set pindirs, LOW [4]    ; pull SCL low
+        jmp top
+; --- BYTE: 9 bits (entered and left with SCL low) ---
+byte:
+        out x, 1                ; discard op[30]
+        set x, 8                ; 9 bits
+bitloop:
+        out pindirs, 1 [3]      ; SDA <- bit (SCL low: 1 + 1 + 4 = 6 ticks)
+        set pindirs, RELEASE    ; release SCL
+        wait 1 pin SCL [1]      ; clock stretching
+        in pins, 1              ; sample SDA (SCL high: 1 + 2 + 1 = 4 ticks)
+        set pindirs, LOW        ; pull SCL low
+        jmp x--, bitloop
+        push block              ; 9 bits -> RX FIFO
+        jmp top

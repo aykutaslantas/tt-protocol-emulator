@@ -73,7 +73,8 @@ def test_uart_tx_relocated_entry():
 def test_all_programs_fit_together():
     """Ornek programlarin boyutlari (docs/assembler.md tablosuyla ayni)."""
     sizes = {p.stem: len(asm.assemble_file(p)) for p in sorted(PROGRAMS.glob("*.haay"))}
-    assert sizes == {"cec": 20, "i2c_master": 26, "onewire": 25, "spi_master": 17,
+    assert sizes == {"cec": 20, "i2c_master": 26, "i2c_master_fast": 26,
+                     "onewire": 25, "spi_master": 17,
                      "uart_rx": 13, "uart_rx_wrap": 10, "uart_tx": 11, "uart_tx_wrap": 10,
                      "ws2812": 14}
 

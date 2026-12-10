@@ -21,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import asm                       # noqa: E402
+from i2c_timing import I2cTiming  # noqa: E402
 from iss import Sm               # noqa: E402
 
 PROGRAMS = ROOT / "tools" / "programs"
@@ -468,13 +469,24 @@ class I2cTarget:
         self.k = 1
 
 
-def run_i2c(cmds, target):
-    b = Board("i2c_master.haay", clkdiv(1),
+class I2cProbe:
+    """Hattin I2C zamanlamasini olcer (tools/i2c_timing.py). 1 clock = 25 ns (40 MHz)."""
+
+    def __init__(self):
+        self.timing = I2cTiming(clock_ns=25)
+
+    def clock(self, board):
+        self.timing.step(board.line(SCL), board.line(SDA))
+
+
+def run_i2c(cmds, target, program="i2c_master.haay", clk=clkdiv(1)):
+    b = Board(program, clk,
               dict(out_base=SDA, out_count=1, set_base=SCL, set_count=1, out_shiftdir=1,
                    in_base=SDA, in_shiftdir=1))
     drain = RxDrain()
     feeder = TxFeeder(cmds)
-    b.devices += [feeder, target, drain]
+    b.probe = I2cProbe()
+    b.devices += [feeder, target, drain, b.probe]
     nbytes = sum(1 for c in cmds if c >> 31 == 0)
     top = b.labels["top"]
     b.run_until(lambda: len(drain.words) == nbytes and not feeder.words
@@ -520,3 +532,57 @@ def test_i2c_clock_stretching():
         assert t.written == [0x77] and t.events == ["S", "P"]
         runs[stretch] = b.cycle
     assert runs[80] - runs[40] == 2 * 40
+
+
+# ======================================================================
+# I2C zamanlamasi (I2C spec UM10204, Table 10): Standard-mode ve Fast-mode
+# ======================================================================
+# Yazma, repeated START ile okuma, STOP, sonra yeni bir START (t_BUF icin) ve STOP:
+# spec'teki butun araliklar en az bir kez olusur.
+TIMING_CMDS = [i2c_start(), i2c_write(0x50 << 1), i2c_write(0x12), i2c_write(0x34),
+               i2c_start(), i2c_write((0x50 << 1) | 1), i2c_read(True), i2c_read(False),
+               i2c_stop(), i2c_start(), i2c_write(0x50 << 1), i2c_stop()]
+TIMING_RESULT = [(0xA0, 0), (0x12, 0), (0x34, 0), (0xA1, 0), (0xDE, 0), (0xAD, 1), (0xA0, 0)]
+
+
+def run_timing(program, clk, stretch=0):
+    t = I2cTarget(0x50, mem=[0xDE, 0xAD], stretch=stretch)
+    res, b = run_i2c(list(TIMING_CMDS), t, program=program, clk=clk)
+    assert res == TIMING_RESULT, res
+    assert t.written == [0x12, 0x34]
+    timing = b.probe.timing
+    assert all(timing.count[k] for k in timing.count), f"olusmayan aralik: {timing.count}"
+    return timing
+
+
+def test_i2c_standard_mode_timing():
+    """i2c_master.haay, CLKDIV 40 (100 kHz): butun araliklar Standard-mode sinirlarinin
+    ustunde (t_LOW 5.0 us >= 4.7, t_HIGH 5.0 us >= 4.0, ...)."""
+    timing = run_timing("i2c_master.haay", clkdiv(40))
+    print(timing.report("standard"))
+    assert timing.violations("standard") == []
+    assert timing.min["period"] == 10_000                        # tam 100 kHz
+
+
+def test_i2c_master_too_short_low_at_400k():
+    """i2c_master.haay CLKDIV 10'da (400 kHz) Fast-mode'a uymaz: SCL 5 tick dusuk =
+    1.25 us < 1.3 us. i2c_master_fast.haay bu yuzden var."""
+    timing = run_timing("i2c_master.haay", clkdiv(10))
+    assert timing.violations("fast") == ["t_LOW: 1250 ns < 1300 ns"]
+
+
+def test_i2c_fast_mode_timing():
+    """i2c_master_fast.haay, CLKDIV 10 (400 kHz): SCL 6 tick dusuk, 4 tick yuksek;
+    butun araliklar Fast-mode sinirlarinin ustunde."""
+    timing = run_timing("i2c_master_fast.haay", clkdiv(10))
+    print(timing.report("fast"))
+    assert timing.violations("fast") == []
+    assert timing.min["period"] == 2_500                         # tam 400 kHz
+    assert timing.min["t_LOW"] == 1_500 and timing.min["t_HIGH"] == 1_000
+
+
+def test_i2c_fast_mode_clock_stretching():
+    """i2c_master_fast.haay, 400 kHz, target her ACK'ten sonra SCL'yi 100 clock tutar:
+    sonuclar ayni, zamanlama yine Fast-mode'a uygun (stretching sadece t_LOW'u uzatir)."""
+    timing = run_timing("i2c_master_fast.haay", clkdiv(10), stretch=100)
+    assert timing.violations("fast") == []
