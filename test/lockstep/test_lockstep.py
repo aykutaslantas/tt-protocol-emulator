@@ -83,7 +83,14 @@ def rand_word(rng):
 
 
 def rand_execctrl(rng):
-    return rng.choice([0, rng.getrandbits(13), rng.getrandbits(13) | (1 << 12)])
+    """0 (v1), sadece wrap, ya da 22 bitin hepsi rastgele (side-set, rezerve side_count = 3
+    ve side_opt'lu side_count = 0, release_on_disable dahil). Bazen [31:22] de dolu:
+    rezerve bitler etkisiz olmali (isa.md 9.6)."""
+    word = rng.choice([0, rng.getrandbits(13), rng.getrandbits(13) | (1 << 12),
+                       rng.getrandbits(22), rng.getrandbits(22), rng.getrandbits(22)])
+    if rng.random() < 0.1:
+        word |= rng.getrandbits(10) << 22
+    return word
 
 
 # ======================================================================
@@ -268,6 +275,10 @@ class Lockstep:
     # --- kapsam ---
     def cover(self, i, before, st):
         en, pc, x, tx_empty, rx_full, tx_ovf, rx_ovf = before
+        ex = self.iss[i].execctrl
+        c = self.cov
+        if not st.en and ex.release_on_disable and st.pindirs:
+            c["release_on_disable: SM off, pindirs != 0"] += 1
         if not en or not st.tick:
             return
         word = self.imem[pc]
@@ -276,7 +287,20 @@ class Lockstep:
         if op == 0x4:
             name = "push" if (word >> 7) & 1 else "pull"
         block = (word >> 6) & 1
-        c = self.cov
+        issued = st.stalled or st.executed
+        _, side = ex.split(word)
+        if issued and side is not None:
+            c["side-set"] += 1
+            if st.stalled:
+                c["side-set on a stalled instruction"] += 1
+            dest = (word >> 5) & 0b111
+            if st.executed and op in (0x3, 0x7) and dest in (0b000, 0b100):
+                cfg = self.iss[i].pinctrl
+                group = cfg.out_mask if op == 0x3 else cfg.set_mask
+                if group & ex.side_mask and ex.side_pindir == (dest == 0b100):
+                    c["side-set and OUT/SET on the same pin"] += 1
+        if issued and (ex.side_count == 3 or (ex.side_count == 0 and ex.side_opt)):
+            c["reserved side-set setting"] += 1
         if st.stalled:
             c[f"stall {name}"] += 1
             if name == "push" and rx_full:
@@ -293,7 +317,6 @@ class Lockstep:
             c["push noblock, RX full"] += 1
         if name == "jmp":
             c["jmp taken" if st.pc == (word & 0x3F) else "jmp not taken"] += 1
-        ex = self.iss[i].execctrl
         if ex.wrap_en and pc == ex.wrap_top and st.pc == ex.wrap_bottom:
             c["wrap"] += 1
         if st.tx_overflow and not tx_ovf:
@@ -346,13 +369,13 @@ class Lockstep:
         if i is not None:
             c = self.cfg[i]
             lines.append(f"  SM{i} config: CLKDIV={c[0]:#010x} PINCTRL={c[1]:#010x} "
-                         f"EXECCTRL={c[2]:#06x} en={(self.en >> i) & 1}")
+                         f"EXECCTRL={c[2]:#010x} en={(self.en >> i) & 1}")
             lines.append(f"  son {TRACE} clock (ISS):")
             for cyc, pins, states in self.trace:
                 st = states[i]
                 word = self.imem[st.pc]
                 lines.append(f"    {cyc:6d} pins={pins:04x} pc={st.pc:2d} "
-                             f"[{asm.disassemble(word):24s}] x={st.x:08x} osr={st.osr:08x} "
+                             f"[{asm.disassemble(word):24s}] w={word:04x} x={st.x:08x} osr={st.osr:08x} "
                              f"isr={st.isr:08x} pins={st.pins:04x} dirs={st.pindirs:04x} "
                              f"d={st.delay} ex={int(st.executed)} st={int(st.stalled)}")
         lines.append(f"  tekrar: LOCKSTEP_SEED={self.seed} make")
@@ -445,7 +468,10 @@ REQUIRED = ["jmp taken", "jmp not taken", "wait", "in", "out", "pull", "push", "
             "push block, RX full: stall", "push noblock, RX full",
             "pull noblock, TX empty, x != 0", "wrap", "delay > 0",
             "TX overflow", "RX overflow",
-            "imem write at pc (not executing)", "imem write on move clock"]
+            "imem write at pc (not executing)", "imem write on move clock",
+            "side-set", "side-set on a stalled instruction",
+            "side-set and OUT/SET on the same pin", "reserved side-set setting",
+            "release_on_disable: SM off, pindirs != 0"]
 
 
 # ======================================================================
@@ -476,7 +502,8 @@ async def test_random_programs(dut):
 @cocotb.test()
 async def test_example_programs(dut):
     """tools/programs/ altindaki programlar: her kosuda imem'e sigan rastgele bir secim,
-    her biri kendi base adresinde (relocation), kendi entry ve EXECCTRL degeriyle.
+    her biri kendi base adresinde (relocation), kendi entry ve EXECCTRL degeriyle
+    (side-set'li programlarda rastgele side_base; release_on_disable rastgele).
     Pinler ve host trafigi rastgele: cihaz yok, sadece RTL ile ISS ayni mi."""
     ls = await start(dut)
     files = sorted(PROGRAMS.glob("*.haay"))
@@ -497,7 +524,8 @@ async def test_example_programs(dut):
         for i in range(NSM):
             name, prog = picked[i % len(picked)]
             start_addr = prog.labels.get("entry", prog.base)
-            ls.configure(i, rand_clkdiv(rng), rand_pinctrl(rng, start_addr), prog.execctrl)
+            execctrl = prog.execctrl_for(rng.randrange(16), rng.random() < 0.5)
+            ls.configure(i, rand_clkdiv(rng), rand_pinctrl(rng, start_addr), execctrl)
         for _ in range(3):
             await ls.clock(0, lambda i, l: (False, False, False, False))
         for i in range(NSM):

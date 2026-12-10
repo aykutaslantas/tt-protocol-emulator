@@ -1,0 +1,61 @@
+; i2c_master_v2.haay - I2C master with side-set: START, STOP, byte write and read, ACK,
+; clock stretching. 9 ticks per bit, 19 words (i2c_master.haay: 10 ticks, 26 words).
+;
+; Configuration:
+;   PINCTRL:  SDA = out_base = in_base   (out_count = 1, out_shiftdir = 1: MSB first)
+;             in_shiftdir = 1            (received bits enter the ISR at bit 0)
+;             SET group unused           (set_count = 0)
+;   EXECCTRL: side_base = SCL = SDA + 1  (.side_set below: 1 pin, optional, pindirs)
+;             release_on_disable = 1 recommended: stopping the SM releases the bus.
+;   SDA and SCL must be on uio pins (8..15) and need external pull-ups.
+; Open drain: the pin values stay 0 and only pindirs drives the lines:
+;   pindirs 1 = pull the line low, pindirs 0 = release it (the pull-up makes it 1).
+;   SCL: 'side 1' pulls it low, 'side 0' releases it (docs/isa.md, Section 3.9).
+; Bit timing (CLKDIV >= 4): SCL low 5 ticks, high 4 ticks. SDA changes 2 ticks after SCL
+; falls, never on the same clock. With CLKDIV 1 to 3, SCL stays high longer (7 clocks
+; instead of 4 at CLKDIV 1): the WAIT on the released SCL sees the line 3 clocks later
+; (output register + input synchronizer, docs/isa.md Section 3.7).
+;   100 kHz at 40 MHz: CLKDIV 44 + 114/256 (SCL low 5.6 us, high 4.4 us)
+;   400 kHz at 40 MHz: CLKDIV 11 + 29/256  (SCL low 1.39 us, high 1.11 us)
+;
+; Host command words (TX_WORDS, MSB first):
+;   [31] op: 0 BYTE, 1 START or STOP
+;   BYTE:  [30:22] the 9 bits shifted to OUT PINDIRS in order (1 = pull SDA low):
+;          write: ~data then 0 (release SDA for the target's ACK)
+;          read:  eight 0s (release SDA) then 1 = ACK or 0 = NACK
+;          The RX FIFO receives the 9 sampled bits: [8:1] data, [0] ACK (0 = ACK).
+;   START: [31:30] = 10, [29:28] = 01 (release SDA, then pull it low while SCL is high)
+;   STOP:  [31:30] = 11, [29:28] = 10 (pull SDA low, then release it while SCL is high)
+; The SM holds SCL low between commands (the bus stays owned until STOP).
+
+.side_set 1 opt pindirs
+.define SCL 1                   ; relative pin: SDA + 1 (relative to in_base)
+
+.wrap_target
+top:
+        pull block              ; command word; SCL unchanged while waiting
+        out x, 1                ; op[31]
+        jmp !x, byte            ; 0 -> BYTE
+        out x, 1                ; op[30]
+        jmp !x, start           ; 10 -> START, 11 -> STOP
+; --- STOP (entered with SCL low) ---
+        out pindirs, 1 [3]      ; pull SDA low (host: 1)
+        wait 1 pin SCL side 0 [3] ; release SCL, wait until it is high
+        out pindirs, 1 [3]      ; release SDA (host: 0) -> STOP
+        jmp top
+; --- START / repeated START ---
+start:
+        out pindirs, 1 [3]      ; release SDA (host: 0)
+        wait 1 pin SCL side 0 [3] ; release SCL, wait until it is high
+        out pindirs, 1 [3]      ; pull SDA low (host: 1) -> START
+        jmp top side 1 [3]      ; pull SCL low
+; --- BYTE: 9 bits (entered and left with SCL low) ---
+byte:
+        set x, 8                ; 9 bits
+bitloop:
+        out pindirs, 1 side 1 [2] ; SDA <- bit (SCL already low)
+        wait 1 pin SCL side 0   ; release SCL; clock stretching: wait until it is high
+        in pins, 1 [1]          ; sample SDA
+        jmp x--, bitloop side 1 [1] ; pull SCL low
+        push block              ; 9 bits -> RX FIFO
+.wrap

@@ -105,10 +105,10 @@ For TX_BYTES, the byte is placed at the end of the word that the SM shifts out f
 | `0x01` | STATUS | Per SM: `[3:0]` TX full, `[7:4]` TX empty, `[11:8]` TX overflow, `[15:12]` RX empty, `[19:16]` RX full, `[23:20]` RX overflow. Write 1 to clear an overflow flag |
 | `0x10 + 2n` | SMn_CLKDIV | `[31:16]` integer and `[15:8]` fractional part of the tick period |
 | `0x11 + 2n` | SMn_PINCTRL | Pin groups, shift directions, start address, input base pin, jump pin |
-| `0x18 + n` | SMn_EXECCTRL | Program wrap: `[5:0]` wrap bottom, `[11:6]` wrap top, `[12]` enable |
+| `0x18 + n` | SMn_EXECCTRL | Program wrap: `[5:0]` wrap bottom, `[11:6]` wrap top, `[12]` enable. Side-set: `[16:13]` base, `[18:17]` count, `[19]` pindirs, `[20]` optional. `[21]` release pins while the SM is stopped |
 
-CTRL, CLKDIV, PINCTRL and EXECCTRL reset to 0, so all SMs are stopped after reset and wrap is
-off.
+CTRL, CLKDIV, PINCTRL and EXECCTRL reset to 0, so all SMs are stopped after reset and wrap
+and side-set are off.
 
 ## How to test
 
@@ -117,8 +117,8 @@ is:
 
 1. Reset the chip.
 2. Load the program with IMEM_WRITE.
-3. Write SMn_CLKDIV, SMn_PINCTRL and, if the program uses wrap, SMn_EXECCTRL while the SM
-   is disabled.
+3. Write SMn_CLKDIV, SMn_PINCTRL and, if the program uses wrap or side-set, SMn_EXECCTRL while
+   the SM is disabled.
 4. Enable the SM in CTRL.
 5. Send data with TX_BYTES / TX_WORDS; read results with RX_READ and check STATUS for flow
    control.
