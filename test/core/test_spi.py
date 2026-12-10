@@ -24,11 +24,17 @@ import cocotb
 from cocotb.triggers import FallingEdge
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "common"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "tools"))
 
 from protoemu import (SPI_PROG, pack_clkdiv, spi_init, spi_pinctrl,  # noqa: E402
                       spi_xfer)
 from test_core import NSM, configure, feeder, load_program, rx_read, setup  # noqa: E402
 from models.spi_flash import SPISlave                         # noqa: E402
+import asm                                                    # noqa: E402
+
+MODE_PROGS = {m: asm.assemble_file(os.path.join(os.path.dirname(__file__), "..", "..",
+                                             "tools", "programs", f"spi_mode{m}.haay")).words
+              for m in (1, 2, 3)}
 
 MOSI, MISO, SCK, CS = 0, 3, 8, 9
 SPI_PINS = (1 << MOSI) | (1 << SCK) | (1 << CS)
@@ -37,8 +43,9 @@ SPI_PINS = (1 << MOSI) | (1 << SCK) | (1 << CS)
 # ======================================================================
 # Pin modeli + mode 0 denetcisi
 # ======================================================================
-async def spi_bus(dut, slave, stats):
-    prev = (1, 0, 0)                                     # cs, sck, mosi
+async def spi_bus(dut, slave, stats, mode=0):
+    cpol, cpha = mode >> 1, mode & 1
+    prev = (1, cpol, 0)                                  # cs, sck, mosi
     while True:
         drv = int(dut.pins_driven.value)
         out = int(dut.pins_out.value)
@@ -46,14 +53,14 @@ async def spi_bus(dut, slave, stats):
         def line(p, idle):
             return (out >> p) & 1 if (drv >> p) & 1 else idle
 
-        # surulmezken: CS pull-up (1), SCK 0, MOSI (uo_out) 0
-        cs, sck, mosi = line(CS, 1), line(SCK, 0), line(MOSI, 0)
+        # surulmezken: CS pull-up (1), SCK bos seviyede (CPOL), MOSI (uo_out) 0
+        cs, sck, mosi = line(CS, 1), line(SCK, cpol), line(MOSI, 0)
         pcs, psck, pmosi = prev
-        if sck and not psck and not cs:
-            assert mosi == pmosi, "mode 0 ihlali: MOSI, SCK yukselirken degisti"
+        if sck != psck and not cs and (psck == cpol) != bool(cpha):   # ornekleme kenari
+            assert mosi == pmosi, f"mode {mode} ihlali: MOSI ornekleme kenarinda degisti"
             stats["edges"] += 1
         if cs != pcs:
-            assert not sck, "mode 0 ihlali: CS kenarinda SCK 1"
+            assert sck == cpol, f"mode {mode} ihlali: CS kenarinda SCK aktif"
         prev = (cs, sck, mosi)
 
         dut.pins_in.value = slave.miso << MISO
@@ -61,14 +68,14 @@ async def spi_bus(dut, slave, stats):
         await FallingEdge(dut.clk)
 
 
-async def run_spi(dut, data_words, n_rx, slave, clkdiv=2):
+async def run_spi(dut, data_words, n_rx, slave, clkdiv=2, program=SPI_PROG, mode=0):
     """SPI programini SM0'da kostur. Host her byte icin bir RX word okur:
     PUSH bloklu oldugu icin okunmazsa SM 4 byte'tan sonra durur."""
     stats = {"edges": 0}
-    await load_program(dut, SPI_PROG)
+    await load_program(dut, program)
     await configure(dut, clkdivs=[pack_clkdiv(clkdiv)] * NSM,
                     pinctrls=[spi_pinctrl(MOSI, SCK, MISO)] + [0] * (NSM - 1))
-    cocotb.start_soon(spi_bus(dut, slave, stats))
+    cocotb.start_soon(spi_bus(dut, slave, stats, mode))
     cocotb.start_soon(feeder(dut, {0: [spi_init()] + data_words}))
     dut.sm_en.value = 0b0001
     rx = await rx_read(dut, 0, n_rx, timeout=60000 * max(1, clkdiv))
@@ -141,3 +148,56 @@ async def test_spi_read_clkdiv8(dut):
 async def test_spi_read_clkdiv60(dut):
     """Gercekci hiz: 40 MHz'de clkdiv 60 = 111 kHz SCK."""
     await read_at_speed(dut, 60)
+
+
+# ======================================================================
+# Mode 1-3 (tools/programs/spi_modeN.haay, assembler ile)
+# ======================================================================
+async def mode_write_read(dut, mode, clkdiv):
+    """Mode'a gore yazilmis flash'a 2 byte yaz, ayri bir CS penceresinde geri oku.
+    spi_bus mode'un kurallarini her cycle denetler (CS kenarinda SCK bosta, ornekleme
+    kenarinda MOSI sabit)."""
+    await setup(dut)
+    slave = SPISlave(mode)
+    words = spi_xfer([0x02, 0x10, 0xDE, 0xAD]) + spi_xfer([0x03, 0x10, 0x00, 0x00])
+    rx, stats = await run_spi(dut, words, 8, slave, clkdiv=clkdiv, program=MODE_PROGS[mode],
+                              mode=mode)
+    dut._log.info(f"mode {mode}, clkdiv {clkdiv}: MISO {[hex(b) for b in rx]}")
+    assert slave.transactions == [[0x02, 0x10, 0xDE, 0xAD], [0x03, 0x10, 0x00, 0x00]]
+    assert bytes(slave.mem[0x10:0x12]) == b"\xde\xad"
+    assert rx[6:8] == [0xDE, 0xAD], [hex(b) for b in rx]
+    assert stats["edges"] == 64, f"ornekleme kenari {stats['edges']} != 8 byte x 8"
+    assert (int(dut.pins_out.value) >> SCK) & 1 == mode >> 1, "bosta SCK = CPOL olmali"
+
+
+@cocotb.test()
+async def test_spi_mode1_max_speed(dut):
+    """Mode 1 (CPOL 0, CPHA 1), clkdiv 1: 7 tick/bit = 5.71 MHz."""
+    await mode_write_read(dut, 1, 1)
+
+
+@cocotb.test()
+async def test_spi_mode1_clkdiv8(dut):
+    await mode_write_read(dut, 1, 8)
+
+
+@cocotb.test()
+async def test_spi_mode2_max_speed(dut):
+    """Mode 2 (CPOL 1, CPHA 0), clkdiv 1: 6 tick/bit = 6.67 MHz."""
+    await mode_write_read(dut, 2, 1)
+
+
+@cocotb.test()
+async def test_spi_mode2_clkdiv8(dut):
+    await mode_write_read(dut, 2, 8)
+
+
+@cocotb.test()
+async def test_spi_mode3_max_speed(dut):
+    """Mode 3 (CPOL 1, CPHA 1), clkdiv 1: 7 tick/bit = 5.71 MHz."""
+    await mode_write_read(dut, 3, 1)
+
+
+@cocotb.test()
+async def test_spi_mode3_clkdiv8(dut):
+    await mode_write_read(dut, 3, 8)

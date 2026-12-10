@@ -1,8 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""SPI slave modeli (mode 0): kucuk bir "SPI flash".
+"""SPI slave modeli (mode 0-3): kucuk bir "SPI flash".
 
   0x02 adr data...  yaz
   0x03 adr ...      oku (adres her byte'ta artar)
+
+mode: CPOL = mode >> 1 (SCK'nin bos seviyesi), CPHA = mode & 1. Leading edge, SCK'nin bos
+seviyeden ayrildigi kenar; trailing, geri dondugu kenar.
+  CPHA 0: leading'de MOSI'yi ornekler, trailing'de sonraki MISO bitini surer
+          (byte'in ilk biti CS dusunce ya da onceki byte'in son trailing kenarinda).
+  CPHA 1: leading'de MISO bitini surer, trailing'de MOSI'yi ornekler.
 
 step(cs, sck, mosi) her clock cycle'inda hattin o anki degeriyle cagrilir; MISO biti
 self.miso'dadir. Her CS penceresinde gelen MOSI byte'lari transactions'a kaydedilir.
@@ -11,11 +17,12 @@ Core testi (test/core/test_spi.py) ve sistem testi (test/test.py) ayni modeli ku
 
 
 class SPISlave:
-    def __init__(self):
+    def __init__(self, mode=0):
+        self.cpol, self.cpha = mode >> 1, mode & 1
         self.mem = bytearray(256)
         self.transactions = []          # her CS penceresinde gelen MOSI byte'lari
         self.miso = 0
-        self.prev_cs, self.prev_sck = 1, 0
+        self.prev_cs, self.prev_sck = 1, self.cpol
         self.cur = []
         self.nbit, self.shift, self.tx = 0, 0, 0
         self.state, self.cmd, self.ptr = "cmd", 0, 0
@@ -42,14 +49,15 @@ class SPISlave:
             self.miso = 0
         elif not self.prev_cs and cs:                    # CS kalkti: islem bitti
             self.transactions.append(self.cur)
-        elif not cs:
-            if sck and not self.prev_sck:                # yukselen kenar: MOSI'yi oku
+        elif not cs and sck != self.prev_sck:
+            leading = self.prev_sck == self.cpol
+            if leading != bool(self.cpha):               # ornekleme kenari: MOSI'yi oku
                 self.shift = ((self.shift << 1) | mosi) & 0xFF
                 self.nbit += 1
                 if self.nbit == 8:
                     self.cur.append(self.shift)
                     self._handle(self.shift)
                     self.nbit, self.shift = 0, 0
-            elif not sck and self.prev_sck:              # dusen kenar: sonraki MISO biti
+            else:                                        # surme kenari: sonraki MISO biti
                 self.miso = (self.tx >> (7 - self.nbit)) & 1
         self.prev_cs, self.prev_sck = cs, sck

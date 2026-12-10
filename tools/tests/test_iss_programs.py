@@ -586,3 +586,136 @@ def test_i2c_fast_mode_clock_stretching():
     sonuclar ayni, zamanlama yine Fast-mode'a uygun (stretching sadece t_LOW'u uzatir)."""
     timing = run_timing("i2c_master_fast.haay", clkdiv(10), stretch=100)
     assert timing.violations("fast") == []
+
+
+# ======================================================================
+# SPI master, mode 1-3 (spi_mode1/2/3.haay): spi_master.haay ile ayni host kelimeleri
+# ======================================================================
+class SpiModeTarget:
+    """Mode 0-3 slave. CPOL: SCK'nin bos seviyesi. Leading edge = SCK'nin bos seviyeden
+    ayrildigi kenar, trailing = geri dondugu kenar.
+      CPHA 0: byte'in ilk biti CS dusunce (sonraki byte'larda trailing'de) surulur,
+              leading'de ornekler, trailing'de sonraki biti surer.
+      CPHA 1: leading'de biti surer, trailing'de ornekler.
+    tv: MISO'nun surme kenarindan kac clock sonra degistigi (cihazin cikis gecikmesi t_V).
+    Master'in kurallarini da denetler: CS kenarinda SCK bos seviyede; ornekleme kenarinda
+    MOSI bir onceki clock'takiyle ayni (en az bir clock setup)."""
+
+    def __init__(self, mode, replies, tv=0):
+        self.cpol, self.cpha = mode >> 1, mode & 1
+        self.replies = list(replies)
+        self.tv = tv
+        self.frames = []
+        self.prev_sck, self.prev_cs, self.prev_mosi = self.cpol, 1, 0
+        self.shift_in = self.nbits = self.nout = 0
+        self.out = None                   # bu byte'ta gonderilen cevap
+        self.pending = []                 # [kalan clock, bit]: gecikmeli MISO degisimleri
+        self.violations = []
+        self.sample_edges = 0
+
+    def _drive(self):
+        """Gonderilecek siradaki bit; byte basinda replies'tan yeni cevap alinir."""
+        if self.nout == 0:
+            self.out = self.replies.pop(0) if self.replies else 0
+        self.pending.append([self.tv, (self.out >> (7 - self.nout)) & 1])
+        self.nout = (self.nout + 1) % 8
+
+    def clock(self, board):
+        for p in self.pending:
+            p[0] -= 1
+        while self.pending and self.pending[0][0] < 0:
+            bit = self.pending.pop(0)[1]
+            board.ext = (board.ext & ~(1 << MISO)) | (bit << MISO)
+        sck, cs, mosi = board.line(SCK), board.line(CS), board.line(MOSI)
+        if cs != self.prev_cs and sck != self.cpol:
+            self.violations.append(f"clock {board.cycle}: CS kenarinda SCK aktif")
+        if self.prev_cs and not cs:                         # CS dustu: yeni pencere
+            self.frames.append([])
+            self.nbits = self.nout = 0
+            if self.cpha == 0:
+                self._drive()
+        elif not self.prev_cs and cs:                       # CS kalkti
+            if self.nout and self.out is not None:          # baslanmis ama gonderilmemis
+                self.replies.insert(0, self.out)            # cevap sonraki pencereye
+        elif not cs and sck != self.prev_sck:
+            leading = self.prev_sck == self.cpol
+            if leading != bool(self.cpha):                  # ornekleme kenari
+                self.sample_edges += 1
+                if mosi != self.prev_mosi:
+                    self.violations.append(f"clock {board.cycle}: MOSI ornekleme kenarinda degisti")
+                self.shift_in = ((self.shift_in << 1) | mosi) & 0xFF
+                self.nbits += 1
+                if self.nbits == 8:
+                    self.frames[-1].append(self.shift_in)
+                    self.nbits = 0
+            else:                                           # surme kenari
+                self._drive()
+        self.prev_sck, self.prev_cs, self.prev_mosi = sck, cs, mosi
+
+
+def run_spi_mode(mode, xfers, replies, clk=clkdiv(1), tv=0):
+    """Mode 0 icin spi_master.haay, digerleri icin spi_modeN.haay. SCK ve CS uio pinlerinde:
+    pull-up hatti bosta 1 yapar; CPOL 0'da SCK programin ilk komutundan once 1 gorunur, ama
+    CS de 1 (pasif) oldugu icin slave bunu kenar saymaz."""
+    program = "spi_master.haay" if mode == 0 else f"spi_mode{mode}.haay"
+    b = Board(program, clk,
+              dict(out_base=MOSI, out_count=1, set_base=SCK, set_count=2, out_shiftdir=1,
+                   in_base=MISO, in_shiftdir=1))
+    words = [1 << 31]                                # init: MOSI cikis
+    for xf in xfers:
+        words += [spi_word(d, i == len(xf) - 1) for i, d in enumerate(xf)]
+    target, drain = SpiModeTarget(mode, replies, tv), RxDrain()
+    b.devices += [TxFeeder(words), target, drain]
+    n = sum(len(x) for x in xfers)
+    b.run_until(lambda: len(drain.words) == n and b.line(CS) == 1)
+    for _ in range(50):
+        b.step()
+    return target, [w & 0xFF for w in drain.words], b
+
+
+SPI_XFERS = [[0x9F, 0x00, 0x00], [0xA5]]           # iki CS penceresi
+SPI_REPLIES = [0x11, 0xEF, 0x40, 0x5A]
+
+
+@pytest.mark.parametrize("clk", [clkdiv(1), clkdiv(2), clkdiv(8)])
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
+def test_spi_modes_transfer(mode, clk):
+    """spi_master.haay (mode 0) ve spi_mode1/2/3.haay, mode'a gore yazilmis slave'e karsi:
+    MOSI byte'lari slave'e, cevaplar RX FIFO'ya, master kurallara uyuyor (CS kenarinda SCK
+    bosta, ornekleme kenarinda MOSI sabit), bosta SCK = CPOL."""
+    target, rx, b = run_spi_mode(mode, SPI_XFERS, SPI_REPLIES, clk=clk)
+    assert target.violations == []
+    assert target.frames == SPI_XFERS
+    assert rx == SPI_REPLIES
+    assert target.sample_edges == 32
+    assert b.line(CS) == 1 and b.line(SCK) == mode >> 1
+
+
+@pytest.mark.parametrize("program_mode, device_mode", [(0, 1), (1, 0), (0, 2), (1, 3)])
+def test_spi_wrong_mode_fails(program_mode, device_mode):
+    """Yanlis mode'daki slave ile transfer bozulur: slave modeli mode'lari gercekten ayirt
+    ediyor (yoksa yukaridaki testler bir sey kanitlamazdi)."""
+    program = "spi_master.haay" if program_mode == 0 else f"spi_mode{program_mode}.haay"
+    b = Board(program, clkdiv(2),
+              dict(out_base=MOSI, out_count=1, set_base=SCK, set_count=2, out_shiftdir=1,
+                   in_base=MISO, in_shiftdir=1))
+    words = [1 << 31] + [spi_word(d, i == 3) for i, d in enumerate([0x9F, 0x00, 0x00, 0xA5])]
+    target, drain = SpiModeTarget(device_mode, list(SPI_REPLIES)), RxDrain()
+    b.devices += [TxFeeder(words), target, drain]
+    b.run_until(lambda: len(drain.words) == 4 and b.line(CS) == 1)
+    rx = [w & 0xFF for w in drain.words]
+    assert target.violations or target.frames != [[0x9F, 0x00, 0x00, 0xA5]] or rx != SPI_REPLIES
+
+
+# Cihazin cikis gecikmesi (t_V, SCK kenarindan MISO'nun degismesine): olculen tolerans.
+# Bir clock = 25 ns. CLKDIV 1'de MISO, surme kenarini goren clock'un icinde (25 ns'den
+# kisa surede) degismeli; tipik SPI flash t_V = 6..8 ns. Daha yavas cihazlar icin CLKDIV 2
+# (125 ns'ye kadar) ya da daha buyugu.
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
+@pytest.mark.parametrize("clk_int, tv_ok", [(1, 0), (2, 5), (8, 35)])
+def test_spi_output_delay_tolerance(mode, clk_int, tv_ok):
+    """tv_ok clock gecikmeli slave ile dogru, bir clock fazlasiyla yanlis okunur."""
+    t, rx, _ = run_spi_mode(mode, SPI_XFERS, SPI_REPLIES, clk=clkdiv(clk_int), tv=tv_ok)
+    assert rx == SPI_REPLIES and t.violations == []
+    _, rx, _ = run_spi_mode(mode, SPI_XFERS, SPI_REPLIES, clk=clkdiv(clk_int), tv=tv_ok + 1)
+    assert rx != SPI_REPLIES
