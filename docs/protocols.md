@@ -33,8 +33,8 @@ in CI.
 | Protocol | Program | Tier | ISS + device | RTL core + device | Lockstep | System + GL |
 |----------|---------|------|--------------|-------------------|----------|-------------|
 | UART TX / RX 8N1 | `uart_tx`, `uart_rx` (+ `_wrap`) | **1** | `test_iss_programs.py` | `test_core.py`: single SM, two SMs concurrent, different speeds, loopback | `test_lockstep.py` | `test_uart_via_spi`, `test_uart_loopback_via_spi`, `test_uart_loopback_v2_via_spi` |
-| SPI master, mode 0 | `spi_master` | **1** | `test_iss_programs.py` | `test_spi.py`: write/read, CS framing, max speed, CLKDIV 8 and 60 | `test_lockstep.py` | `test_spi_flash_via_spi`, `test_spi_max_speed_via_spi` |
-| I2C master | `i2c_master` | **1** | `test_iss_programs.py` | `test_i2c.py`: write/read, NACK, clock stretching | `test_lockstep.py` | `test_i2c_eeprom_via_spi`, `test_i2c_stretch_nack_via_spi` |
+| SPI master, modes 0-3 | `spi_master` (mode 0), `spi_mode1`, `spi_mode2`, `spi_mode3` | **1** | `test_iss_programs.py`: all four modes at CLKDIV 1, 2, 8 against a mode-aware slave that also checks the master; wrong-mode pairs fail; slave output delay tolerance | `test_spi.py`: write/read, CS framing, max speed, CLKDIV 8 and 60; modes 1-3 at CLKDIV 1 and 8 | `test_lockstep.py` | `test_spi_flash_via_spi`, `test_spi_max_speed_via_spi`, `test_spi_mode1_via_spi`, `test_spi_mode2_via_spi`, `test_spi_mode3_via_spi` |
+| I2C master, Standard-mode and Fast-mode | `i2c_master` (100 kHz), `i2c_master_fast` (400 kHz) | **1** | `test_iss_programs.py`: write/read, NACK, clock stretching; bus timing against UM10204 Table 10 (`tools/i2c_timing.py`) | `test_i2c.py`: write/read, NACK, clock stretching; `test_i2c_fast_mode_400k` with Fast-mode timing | `test_lockstep.py` | `test_i2c_eeprom_via_spi`, `test_i2c_stretch_nack_via_spi`, `test_i2c_fast_mode_via_spi` (timing measured at the pads) |
 | 1-Wire master | `onewire` | **1-** | `test_onewire.py` | `test_onewire.py`: Read ROM, scratchpad, no device, worst-case device, timing margins | `test_lockstep.py` | missing |
 | WS2812 | `ws2812` | **1-** | `test_ws2812.py` | `test_ws2812.py`: chain, two chains concurrent, two updates | `test_lockstep.py` | missing |
 | HDMI-CEC initiator | `cec` | **1-** | `test_cec.py` | `test_cec.py`: directed frame, polling, broadcast with two followers | `test_lockstep.py` | missing |
@@ -52,13 +52,16 @@ system clock.
 |---------|-------|------|---------------|-------|-------|
 | `uart_tx` / `uart_tx_wrap` | 11 / 10 | 1 | 8 | 115200 baud with fractional CLKDIV; 5 Mbaud at CLKDIV 1 (not tested) | |
 | `uart_rx` / `uart_rx_wrap` | 13 / 10 | 1 | 16 | 2.5 Mbaud at CLKDIV 1 (not tested) | back-to-back frames, framing error drops the byte |
-| `spi_master` | 17 | 4 | 6 | 6.67 MHz SCK (tested in core, system and gate-level simulation) | mode 0 only; CS on a uio pin with pull-up |
-| `i2c_master` | 26 | 2 | 10 | 100 kHz (tested); 400 kHz expected at CLKDIV 10 (not tested) | open drain, clock stretching, repeated START |
+| `spi_master` | 17 | 4 | 6 | 6.67 MHz SCK (tested in core, system and gate-level simulation) | mode 0; CS on a uio pin with pull-up |
+| `spi_mode1` / `spi_mode3` | 17 | 4 | 7 | 5.71 MHz SCK at CLKDIV 1 (tested in core, system and gate-level simulation) | CPHA 1: one tick more than mode 0, because MISO changes on the leading edge and reaches the SM 3 clocks later; mode 3 needs SCK on a uio pin with pull-up |
+| `spi_mode2` | 17 | 4 | 6 | 6.67 MHz SCK at CLKDIV 1 (tested in core, system and gate-level simulation) | mode 0 with the SCK levels swapped; SCK on a uio pin with pull-up |
+| `i2c_master` | 26 | 2 | 10 | 100 kHz at CLKDIV 40: meets Standard-mode (t_LOW 5.0 us, t_HIGH 5.0 us) | open drain, clock stretching, repeated START. At 400 kHz t_LOW is 1.25 us, below the Fast-mode minimum of 1.3 us: use `i2c_master_fast` |
+| `i2c_master_fast` | 26 | 2 | 10 | 400 kHz at CLKDIV 10: meets Fast-mode (t_LOW 1.5 us, t_HIGH 1.0 us; measured in ISS, core and at the chip pads) | `i2c_master` with SCL 6 ticks low and 4 high in the bit loop |
 | `onewire` | 25 | 1 | 1 us tick | standard speed | reset/presence, byte read/write |
 | `ws2812` | 14 | 1 | 15 | 889 kHz | bit timing exact across LED boundaries |
 | `cec` | 20 | 1 | 50 us tick | CEC timing (2.4 ms bit) | arbitration loss visible to the host |
 | `spi_master_v2` | 13 | 4 | 5 | 8 MHz SCK at CLKDIV 1 (tested in ISS and core) | mode 0; side-set drives SCK and CS |
-| `i2c_master_v2` | 19 | 2 | 9 | 100 kHz and 400 kHz settings (tested in ISS); CLKDIV 1, 8, 60 in core | side-set drives SCL (open drain), wrap, `release_on_disable` releases the bus |
+| `i2c_master_v2` | 19 | 2 | 9 | 100 kHz and 400 kHz settings (tested in ISS); CLKDIV 1, 8, 60 in core | side-set drives SCL (open drain), wrap, `release_on_disable` releases the bus; BYTE data in host word bits [30:22] (v1 programs: [29:21]) |
 | `uart_sniff` | 11 | 1 | 16 | as `uart_rx_wrap` | time stamp per byte; no pin driven |
 | `pulse_capture` | 9 | 1 | - | 25 ns resolution at CLKDIV 1 | time stamp per edge; the host must read faster than edges arrive (4-word RX FIFO) |
 
@@ -66,7 +69,32 @@ Programs that fit together in the 64 words, one per SM:
 
 - UART TX + UART RX + SPI + I2C (wrap versions): 10 + 10 + 17 + 26 = **63** words.
   All three required protocols run at the same time.
+- The same with the side-set programs: 10 + 10 + 13 (`spi_master_v2`) + 19
+  (`i2c_master_v2`) = 52 words.
 - UART TX + UART RX + WS2812 + 1-Wire: 10 + 10 + 14 + 25 = 59 words.
+
+Host word formats differ between program families: the I2C BYTE command carries its 9
+bits in [29:21] for `i2c_master` and `i2c_master_fast`, and in [30:22] for
+`i2c_master_v2`. The host software selects the format with the program it loads.
+
+### 3.1 SPI: slave output delay
+
+How long after its driving SCK edge the slave may change MISO and still be read
+correctly (ISS, chip-level latencies; `test_spi_output_delay_tolerance`). The same for all
+four modes:
+
+| CLKDIV | SCK (mode 0/2, mode 1/3) | Slave output delay t_V |
+|--------|--------------------------|------------------------|
+| 1 | 6.67 / 5.71 MHz | < 1 clock (25 ns); typical SPI flash: 6-8 ns |
+| 2 | 3.33 / 2.86 MHz | up to 125 ns |
+| 8 | 833 / 714 kHz | up to 875 ns |
+
+### 3.2 I2C: bus timing
+
+`tools/i2c_timing.py` measures t_LOW, t_HIGH, t_HD;STA, t_SU;STA, t_SU;STO, t_BUF, t_SU;DAT
+and the SCL period against the minimums of UM10204 Table 10. The lines in the model have
+ideal edges; the margins (`i2c_master_fast` at 400 kHz: t_LOW +200 ns, t_HIGH +400 ns) are
+what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 
 ## 4. Planned and analysed protocols
 
@@ -76,8 +104,8 @@ Programs that fit together in the 64 words, one per SM:
 |----------|----------|------|
 | SPI master, system test | 1 | Done: `test_spi_flash_via_spi`, `test_spi_max_speed_via_spi` (RTL and gate level) |
 | I2C master, system test | 1 | Done: `test_i2c_eeprom_via_spi`, `test_i2c_stretch_nack_via_spi` (RTL and gate level) |
-| SPI modes 1, 2, 3 | - | Program variants: SCK idle level and the order of the shift and sample phases change. Same structure as `spi_master` |
-| I2C 400 kHz | 1- (100 kHz) | Test the existing program at CLKDIV 10. The program needs CLKDIV >= 4 (header of `i2c_master.haay`) |
+| SPI modes 1, 2, 3 | 1 | Done: `spi_mode1/2/3.haay`, same host words as `spi_master` (ISS, core, system and gate level) |
+| I2C 400 kHz | 1 | Done: `i2c_master_fast.haay` meets Fast-mode timing (ISS, core, system and gate level); `i2c_master` at 400 kHz does not (t_LOW) |
 
 ### 4.2 Protocols named in the challenge
 
@@ -103,13 +131,15 @@ Programs that fit together in the 64 words, one per SM:
 
 ## 5. Order of work
 
-1. System tests for SPI and I2C in `test/test.py` (done: the required protocols are
-   tier 1, with gate-level evidence), then 1-Wire, WS2812 and CEC.
-2. SPI modes 1-3 and I2C at 400 kHz.
+1. Done: system tests for UART, SPI and I2C (the required protocols are tier 1, with
+   gate-level evidence); SPI modes 1-3; I2C Fast-mode with measured bus timing; side-set
+   programs; pulse measurement and time-stamped sniffer (tier 1-).
+2. System tests for 1-Wire, WS2812, CEC, `pulse_capture` and `uart_sniff` (tier 1- to 1).
 3. PS/2 and JTAG.
-4. Concurrent system test (UART TX + RX + SPI + I2C) and the `cnt` measurement demo.
-5. FPGA run of the required protocols against real devices.
-6. Analysis for SWD, USB low-speed TX and CAN; programs where the analysis shows they fit.
+4. Concurrent system test (UART TX + RX + SPI + I2C).
+5. Formal checks with SymbiYosys (FIFO, CS hold, side-set at issue).
+6. FPGA run of the required protocols against real devices.
+7. Analysis for SWD, USB low-speed TX and CAN; programs where the analysis shows they fit.
 
 The RTL is frozen. A protocol that turns out to need a hardware change is documented
 here with the reason; a change is considered only for a required protocol and only
