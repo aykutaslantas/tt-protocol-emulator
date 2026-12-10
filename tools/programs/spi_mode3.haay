@@ -1,0 +1,48 @@
+; spi_mode3.haay - SPI master: mode 3 (CPOL 1, CPHA 1), MSB first, 7 ticks per bit
+;
+; Same pins, configuration and host words as spi_master.haay (mode 0); only the SCK idle
+; level (CPOL) and the order of shift and sample in the bit loop (CPHA) differ.
+; Mode 3: SCK idles high; MOSI and MISO change on the falling edge, both sides sample on
+;   the rising edge.
+;
+; Configuration (PINCTRL):
+;   OUT group = MOSI             (out_count = 1, out_shiftdir = 1: MSB first)
+;   SET group = SCK, CS          (set_base = SCK, CS = SCK + 1, set_count = 2)
+;   in_base   = MISO             (in_shiftdir = 1: the byte ends up in ISR[7:0])
+;   CS must be on a uio pin (8..15) with an external pull-up. SCK should be on a uio pin
+;   too, with a pull-up, so that it idles high before the program starts.
+; CLKDIV 1 -> SCK = 40 MHz / 7 = 5.71 MHz (SCK 3 ticks active, 4 ticks idle).
+; One tick more than mode 0: MISO changes on the leading edge and reaches the SM 3 clocks
+; later (output register + input synchronizer, isa.md 3.7); the read 2 ticks after the
+; trailing edge sees it at CLKDIV 1 too. In mode 0 MISO changed a whole half bit earlier.
+;
+; Host (TX_WORDS, MSB first), as spi_master.haay:
+;   first word "init": [31] = 1 enables the MOSI output
+;   then one word per byte: [31:24] data, [23] last (1: raise CS after this byte)
+;   read one word from the RX FIFO per byte (push is blocking): received byte in [7:0]
+
+.define CS_HIGH    0b11         ; SET value: [1] = CS, [0] = SCK; CS inactive, SCK idle
+.define SCK_IDLE   0b01         ; CS active, SCK idle (1)
+.define SCK_ACTIVE 0b00         ; CS active, SCK active (0)
+
+; --- prologue: values first, then directions ---
+        set pins, CS_HIGH       ; CS inactive, SCK idle
+        set pindirs, 0b11       ; SCK and CS are outputs
+        pull block              ; init word
+        out pindirs, 1          ; MOSI is an output
+; --- one byte ---
+top:
+        pull block              ; data + last flag
+        set pins, SCK_IDLE      ; CS active (no change if already active)
+        set x, 7                ; 8 bits
+bitloop:
+        set pins, SCK_ACTIVE    ; leading edge: the slave puts out its next bit
+        out pins, 1 [1]         ; MOSI <- OSR, after the leading edge
+        set pins, SCK_IDLE [1]  ; trailing edge: the slave samples MOSI
+        in pins, 1              ; read MISO (valid since the leading edge)
+        jmp x--, bitloop
+        push block              ; received byte -> RX FIFO
+        out x, 1                ; last flag
+        jmp !x, top             ; last = 0: keep CS active
+        set pins, CS_HIGH       ; last = 1: raise CS
+        jmp top

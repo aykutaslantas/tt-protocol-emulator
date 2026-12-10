@@ -168,6 +168,9 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `uart_tx.haay` | UART transmitter, 8N1, 8 ticks per bit | 11 |
 | `uart_rx.haay` | UART receiver, 8N1, 16x oversampling, back-to-back frames | 13 |
 | `spi_master.haay` | SPI master, mode 0, MSB first, chip select per transfer | 17 |
+| `spi_mode1.haay` | SPI master, mode 1 (CPOL 0, CPHA 1), 7 ticks per bit | 17 |
+| `spi_mode2.haay` | SPI master, mode 2 (CPOL 1, CPHA 0), 6 ticks per bit | 17 |
+| `spi_mode3.haay` | SPI master, mode 3 (CPOL 1, CPHA 1), 7 ticks per bit | 17 |
 | `i2c_master.haay` | I2C master: START, STOP, byte write and read, ACK, clock stretching | 26 |
 | `i2c_master_fast.haay` | `i2c_master.haay` for Fast-mode (400 kHz): SCL 6 ticks low and 4 high per bit | 26 |
 | `ws2812.haay` | WS2812 LED chain driver, 889 kHz, 24 bits per LED | 14 |

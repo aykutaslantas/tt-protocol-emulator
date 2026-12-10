@@ -249,11 +249,12 @@ async def transact(host, sm, words, n_rx, max_polls=4000):
 SPI_MOSI, SPI_SCK, SPI_CS, SPI_MISO = 0, 8, 9, 10     # uo_out[0], uio[0], uio[1], uio[2]
 
 
-async def spi_pads(dut, slave, stats):
+async def spi_pads(dut, slave, stats, mode=0):
     """Kartin SPI tarafi: CS'de pull-up (surulmezken 1), SCK surulmezken 0.
     MOSI uo_out[0]: uo_out pinleri surulmezken 0 verir. Her cycle mode 0 kurallarini
     denetler ve slave'in MISO bitini uio_in'e verir."""
-    prev = (1, 0, 0)                                   # cs, sck, mosi
+    cpol, cpha = mode >> 1, mode & 1
+    prev = (1, cpol, 0)                                # cs, sck, mosi
     while True:
         oe, uo = int(dut.uio_oe.value), int(dut.uio_out.value)
 
@@ -261,26 +262,26 @@ async def spi_pads(dut, slave, stats):
             b = p - 8
             return (uo >> b) & 1 if (oe >> b) & 1 else idle
 
-        cs, sck = uio(SPI_CS, 1), uio(SPI_SCK, 0)
+        cs, sck = uio(SPI_CS, 1), uio(SPI_SCK, cpol)
         mosi = (int(dut.uo_out.value) >> SPI_MOSI) & 1
         pcs, psck, pmosi = prev
-        if sck and not psck and not cs:
-            assert mosi == pmosi, "mode 0 ihlali: MOSI, SCK yukselirken degisti"
+        if sck != psck and not cs and (psck == cpol) != bool(cpha):   # ornekleme kenari
+            assert mosi == pmosi, f"mode {mode} ihlali: MOSI ornekleme kenarinda degisti"
             stats["edges"] += 1
         if cs != pcs:
-            assert not sck, "mode 0 ihlali: CS kenarinda SCK 1"
+            assert sck == cpol, f"mode {mode} ihlali: CS kenarinda SCK aktif"
         prev = (cs, sck, mosi)
         dut.uio_in.value = slave.miso << (SPI_MISO - 8)
         slave.step(cs, sck, mosi)
         await FallingEdge(dut.clk)
 
 
-async def run_spi_system(dut, data_words, n_rx, slave, clkdiv):
+async def run_spi_system(dut, data_words, n_rx, slave, clkdiv, program=SPI_PROG, mode=0):
     """SPI master programini SPI host uzerinden SM0'a yukle ve kostur."""
     host = await start(dut)
     stats = {"edges": 0}
-    cocotb.start_soon(spi_pads(dut, slave, stats))
-    await host.imem_write(0, SPI_PROG)
+    cocotb.start_soon(spi_pads(dut, slave, stats, mode))
+    await host.imem_write(0, program)
     await host.reg_write(REG_CLKDIV(0), pack_clkdiv(clkdiv))
     await host.reg_write(REG_PINCTRL(0), spi_pinctrl(SPI_MOSI, SPI_SCK, SPI_MISO))
     await host.reg_write(REG_CTRL, 0b0001)
@@ -436,3 +437,41 @@ async def test_i2c_fast_mode_via_spi(dut):
                    "S", (R, 0), (0x9A, 1), "P"], log
     assert timing.violations("fast") == [], timing.violations("fast")
     assert timing.min["period"] == 2500, timing.min["period"]
+
+
+# ======================================================================
+# SPI mode 1-3, tam sistem (tools/programs/spi_modeN.haay)
+# ======================================================================
+SPI_MODE_PROGS = {m: asm.assemble_file(os.path.join(os.path.dirname(__file__), "..", "tools",
+                                                    "programs", f"spi_mode{m}.haay")).words
+                  for m in (1, 2, 3)}
+
+
+async def spi_mode_via_spi(dut, mode):
+    """clkdiv 1, flash'a yaz ve geri oku; pad'de mode'un kurallari denetlenir."""
+    slave = SPISlave(mode)
+    words = spi_xfer([0x02, 0x20, 0xC3, 0x3C]) + spi_xfer([0x03, 0x20, 0x00, 0x00])
+    rx, stats = await run_spi_system(dut, words, 8, slave, clkdiv=1,
+                                     program=SPI_MODE_PROGS[mode], mode=mode)
+    dut._log.info(f"mode {mode}: MISO {[hex(b) for b in rx]}")
+    assert slave.transactions == [[0x02, 0x20, 0xC3, 0x3C], [0x03, 0x20, 0x00, 0x00]]
+    assert rx[6:8] == [0xC3, 0x3C], [hex(b) for b in rx]
+    assert stats["edges"] == 64
+
+
+@cocotb.test()
+async def test_spi_mode1_via_spi(dut):
+    """SPI mode 1 (CPOL 0, CPHA 1), tam sistem, 5.71 MHz."""
+    await spi_mode_via_spi(dut, 1)
+
+
+@cocotb.test()
+async def test_spi_mode2_via_spi(dut):
+    """SPI mode 2 (CPOL 1, CPHA 0), tam sistem, 6.67 MHz. SCK bosta 1 (uio pull-up)."""
+    await spi_mode_via_spi(dut, 2)
+
+
+@cocotb.test()
+async def test_spi_mode3_via_spi(dut):
+    """SPI mode 3 (CPOL 1, CPHA 1), tam sistem, 5.71 MHz."""
+    await spi_mode_via_spi(dut, 3)
