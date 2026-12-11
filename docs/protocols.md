@@ -129,7 +129,7 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 
 | Feature | Target tier | Description |
 |---------|-------------|-------------|
-| Required protocols concurrently | 1 | UART TX, UART RX, SPI and I2C on four SMs at once (63 of 64 words), as a system test |
+| Required protocols concurrently | 1 | UART TX, UART RX (115200 baud), SPI (6.67 MHz) and I2C (400 kHz) on four SMs at once, 63 of 64 words, each against its own device. Data correct and timing as when running alone: SCK period exactly 6 clocks inside every SPI byte, UART TX edges on the bit grid (within the fractional divider's clock), I2C within Fast-mode limits at the pads. System: `test_four_protocols_concurrently_via_spi` (RTL and gate level) |
 | Pulse and frequency measurement | 1 | `pulse_capture.haay` (9 words): `in cnt` at both edges of one input; the differences are the high time, low time and period in clocks (25 ns), modulo 2^24. Exact at CLKDIV 1 for pulses of at least 4 clocks high and 3 low. ISS: `test_pulse_capture.py`; RTL core: `test_pulse_capture.py`, including two SMs on one time axis and the counter wrap; lockstep; system: `test_pulse_capture_via_spi` (shortest pulses, input on a uio pin) |
 | Time-stamped protocol sniffer | 1 | `uart_sniff.haay` (11 words): one word per UART byte, `[31:24]` the byte and `[23:0]` the cycle counter one tick after the start bit, with the bit timing of `uart_rx_wrap.haay`. Several SMs listen to several lines and the host merges their words by time; start bits more than one tick apart are always in order. ISS: `test_uart_sniff.py`; RTL core: `test_uart_sniff.py` (both directions of a link, merged across the counter wrap); lockstep; system: `test_uart_sniff_via_spi` (both directions of a link at 115200 baud, two start bits 30 clocks apart stay in order) |
 | Reprogramming while running | 1 | IMEM writes while other SMs run (isa.md 3.2); covered by lockstep |
@@ -139,12 +139,12 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 1. Done: system tests for UART, SPI and I2C (the required protocols are tier 1, with
    gate-level evidence); SPI modes 1-3; I2C Fast-mode with measured bus timing; side-set
    programs; pulse measurement and time-stamped sniffer; system tests for 1-Wire, WS2812,
-   CEC, `pulse_capture` and `uart_sniff` (tier 1).
+   CEC, `pulse_capture` and `uart_sniff` (tier 1); concurrent system test (UART TX + RX + SPI +
+   I2C).
 2. PS/2 and JTAG.
-3. Concurrent system test (UART TX + RX + SPI + I2C).
-4. Formal checks with SymbiYosys (FIFO, CS hold, side-set at issue).
-5. FPGA run of the required protocols against real devices.
-6. Analysis for SWD, USB low-speed TX and CAN; programs where the analysis shows they fit.
+3. Formal checks with SymbiYosys (FIFO, CS hold, side-set at issue).
+4. FPGA run of the required protocols against real devices.
+5. Analysis for SWD, USB low-speed TX and CAN; programs where the analysis shows they fit.
 
 The RTL is frozen. A protocol that turns out to need a hardware change is documented
 here with the reason; a change is considered only for a required protocol and only
