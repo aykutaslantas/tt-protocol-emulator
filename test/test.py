@@ -475,3 +475,224 @@ async def test_spi_mode2_via_spi(dut):
 async def test_spi_mode3_via_spi(dut):
     """SPI mode 3 (CPOL 1, CPHA 1), tam sistem, 5.71 MHz."""
     await spi_mode_via_spi(dut, 3)
+
+
+# ======================================================================
+# 1-Wire, WS2812, HDMI-CEC, pulse_capture, uart_sniff: tam sistem
+# Program ve config SPI host'tan, hatlar uio pinlerinde (ui_in'i host modeli surer).
+# Zamani mutlak olan modeller (1-Wire, CEC) gl_test'te de kisa kalsin diye "hizli tick"
+# ile kosar: CLKDIV k kat kucuk, modelin gordugu zaman k kat buyuk. Programlar sadece
+# tick'e baglidir; cipin gercek ayarlari core testlerinde (test/core) kosuyor.
+# ======================================================================
+from cocotb.utils import get_sim_time                                   # noqa: E402
+from models.cec import CecFollower                                      # noqa: E402
+from models.onewire import READ0_LOW_MIN, OneWireTarget, crc8           # noqa: E402
+from models.pulse import PulseSource, decode, widths                    # noqa: E402
+from models.uart import CNT_MASK, UartLine, decode_sniff                # noqa: E402
+from models.ws2812 import Ws2812Chain                                   # noqa: E402
+
+PROGRAMS = os.path.join(os.path.dirname(__file__), "..", "tools", "programs")
+
+
+def program(name):
+    return asm.assemble_file(os.path.join(PROGRAMS, name))
+
+
+async def configure(host, prog, sms):
+    """prog'u 0'a yukle; sms = {sm: (CLKDIV, PINCTRL)}; EXECCTRL assembler'dan. Sonra enable."""
+    await host.imem_write(0, prog.words)
+    for sm, (clkdiv, pinctrl) in sms.items():
+        await host.reg_write(REG_CLKDIV(sm), clkdiv)
+        await host.reg_write(REG_PINCTRL(sm), pinctrl)
+        await host.reg_write(REG_EXECCTRL(sm), prog.execctrl)
+    await host.reg_write(REG_CTRL, sum(1 << sm for sm in sms))
+
+
+async def collect(host, counts, max_polls=4000):
+    """Birden fazla SM'in RX FIFO'sunu STATUS'a bakarak okur: counts = {sm: word sayisi}."""
+    got = {sm: [] for sm in counts}
+    for _ in range(max_polls):
+        if all(len(got[sm]) >= n for sm, n in counts.items()):
+            return got
+        status = await host.reg_read(REG_STATUS)
+        for sm in counts:
+            assert not rx_overflow(status, sm), f"RX overflow, STATUS = {status:#07x}"
+            if len(got[sm]) < counts[sm] and not rx_empty(status, sm):
+                got[sm] += await host.rx_read(sm, 1)
+    raise AssertionError(f"collect bitmedi: {[len(w) for w in got.values()]} / {counts}")
+
+
+async def open_drain_pad(dut, pin, devices, scale):
+    """Open drain hat (pull-up): cip (uio_oe = 1) ya da bir cihaz cekiyorsa 0. Cihazlar
+    zamani scale kat buyuk gorur (hizli tick). Cip hatti 1'e surerse hata."""
+    b = pin - 8
+    pulls = [False] * len(devices)
+    while True:
+        oe, uo = (int(dut.uio_oe.value) >> b) & 1, (int(dut.uio_out.value) >> b) & 1
+        assert not (oe and uo), f"uio[{b}] 1'e suruluyor: open drain ihlali"
+        line = 0 if oe or any(pulls) else 1
+        dut.uio_in.value = line << b
+        t = get_sim_time(unit="ns") * scale
+        pulls = [d.step(t, line) for d in devices]
+        await FallingEdge(dut.clk)
+
+
+OW_DQ = 10                                             # uio[2]
+OW_SCALE = 10                                          # CLKDIV 4: 1 tick = 100 ns
+
+
+@cocotb.test()
+async def test_onewire_via_spi(dut):
+    """1-Wire, tam sistem: reset + presence, READ ROM (8 byte, CRC8). Cihaz 0 bitlerini
+    sadece 15 us tutar (en kotu durum); giris senkronizeri cipte. Hizli tick: CLKDIV 4
+    (100 ns), model zamani 10 kat."""
+    rom = OneWireTarget.make_rom(0x28, 0x0A1B2C3D4E5F)
+    dev = OneWireTarget(rom, read0_low=READ0_LOW_MIN)
+    host = await start(dut)
+    cocotb.start_soon(open_drain_pad(dut, OW_DQ, [dev], OW_SCALE))
+    pinctrl = pack_pinctrl_v1(out_base=OW_DQ, out_count=1, set_base=OW_DQ, set_count=1,
+                              in_base=OW_DQ)
+    await configure(host, program("onewire.haay"), {0: (pack_clkdiv(4), pinctrl)})
+    words = [1, (~0x33 & 0xFF) << 1] + [0] * 8           # RESET, 0x33, 8 x oku (0xFF)
+    rx = await transact(host, 0, words, len(words))
+    got = bytes(w >> 24 for w in rx[2:])
+    dut._log.info(f"presence {rx[0] >> 31 == 0}, ROM {got.hex()}")
+    assert rx[0] >> 31 == 0, "presence yok"
+    assert got == rom and crc8(got) == 0, got.hex()
+    assert dev.errors == [], dev.errors
+
+
+WS_PIN = 11                                            # uio[3]
+
+
+async def ws2812_pad(dut, pin, chain):
+    """Veri hatti: uio_oe = 1 iken uio_out, degilse 0. Her degisim chain.edge'e (ns)."""
+    b, prev = pin - 8, None
+    while True:
+        oe, uo = (int(dut.uio_oe.value) >> b) & 1, (int(dut.uio_out.value) >> b) & 1
+        level = uo if oe else 0
+        if level != prev:
+            chain.edge(get_sim_time(unit="ns"), level)
+            prev = level
+        await FallingEdge(dut.clk)
+
+
+@cocotb.test()
+async def test_ws2812_via_spi(dut):
+    """WS2812, tam sistem: 8 LED; host her word'u TX FIFO'da yer acildikca gonderir.
+    Renkler dogru, zamanlama hatasi yok, pad'de her bit tam 1.125 us (45 clock)."""
+    pixels = [0xFF0000, 0x00FF00, 0x0000FF, 0xA5F00F, 0x123456, 0x000000, 0xFFFFFF, 0x010080]
+    chain = Ws2812Chain()
+    host = await start(dut)
+    cocotb.start_soon(ws2812_pad(dut, WS_PIN, chain))
+    pinctrl = pack_pinctrl_v1(out_base=WS_PIN, out_count=1, set_base=WS_PIN, set_count=1,
+                              shiftdir=1)
+    await configure(host, program("ws2812.haay"), {0: (pack_clkdiv(3), pinctrl)})
+    await transact(host, 0, [p << 8 for p in pixels], 0)
+    await ClockCycles(dut.clk, 6 * 24 * 45 + 4000)     # FIFO'daki 4 LED, kaydirilan 1 + 50 us latch
+    chain.finish(get_sim_time(unit="ns"))
+    assert chain.errors == [], chain.errors
+    assert chain.frames == [pixels], chain.frames
+    rises = [r for r, _ in chain.pulses]
+    assert {round(b - a) for a, b in zip(rises, rises[1:])} == {1125}
+
+
+CEC_PIN = 12                                           # uio[4]
+CEC_SCALE = 40                                         # CLKDIV 50: 1 tick = 1.25 us
+
+
+def cec_block(byte, eom):
+    bits = (byte << 2) | (int(eom) << 1) | 1           # ACK: initiator 1 gonderir
+    return (~bits & 0x3FF) << 21
+
+
+@cocotb.test()
+async def test_cec_via_spi(dut):
+    """HDMI-CEC, tam sistem: 4 -> 0 Image View On (iki blok). TV iki blogu da ACK'ler,
+    follower modeli zamanlama hatasi bulmaz. Hizli tick: CLKDIV 50 (1.25 us), model
+    zamani 40 kat (cipte CLKDIV 2000 = 50 us)."""
+    tv = CecFollower(address=0)
+    host = await start(dut)
+    cocotb.start_soon(open_drain_pad(dut, CEC_PIN, [tv], CEC_SCALE))
+    pinctrl = pack_pinctrl_v1(out_base=CEC_PIN, out_count=1, set_base=CEC_PIN, set_count=1,
+                              shiftdir=1, in_base=CEC_PIN, in_shiftdir=1)
+    await configure(host, program("cec.haay"), {0: (pack_clkdiv(50), pinctrl)})
+    blocks = [0x40, 0x04]
+    words = [1 << 31] + [cec_block(b, i == len(blocks) - 1) for i, b in enumerate(blocks)]
+    rx = await transact(host, 0, words, len(blocks))
+    await ClockCycles(dut.clk, 4000)                   # son bit bitsin
+    dut._log.info(f"CEC RX: {[hex(w) for w in rx]}")
+    assert [(w >> 2) & 0xFF for w in rx] == blocks
+    assert [w & 1 for w in rx] == [0, 0], "ACK bekleniyordu"
+    assert len(tv.frames) == 1
+    f = tv.frames[0]
+    assert (f.initiator, f.destination, f.data) == (4, 0, [0x04])
+    assert tv.errors == [], tv.errors
+
+
+PULSE_PIN = 13                                         # uio[5]
+
+
+async def drive_uio(dut, sources):
+    """sources = {pin: seviye(clock)}: her clock uio_in'i surer (clock: bu coroutine'in
+    basladigi clock'tan itibaren)."""
+    clock = 0
+    while True:
+        dut.uio_in.value = sum(level(clock) << (pin - 8) for pin, level in sources.items())
+        await FallingEdge(dut.clk)
+        clock += 1
+
+
+@cocotb.test()
+async def test_pulse_capture_via_spi(dut):
+    """pulse_capture, tam sistem, CLKDIV 1: giris uio[5]. En kisa darbeler (4 clock yuksek,
+    3 clock dusuk) dahil butun yuksek ve dusuk sureler clock'u clock'una dogru: giris
+    senkronizeri her kenari ayni kadar geciktirir. Host STATUS'a bakarak okur."""
+    pulses = [(4, 1100), (1200, 3), (5, 1000), (800, 777), (37, 1500), (2000, 900)]
+    host = await start(dut)
+    await configure(host, program("pulse_capture.haay"),
+                    {0: (pack_clkdiv(1), pack_pinctrl_v1(out_count=0, set_count=0,
+                                                         in_base=PULSE_PIN, in_shiftdir=1))})
+    src = PulseSource(pulses, start=200)
+    cocotb.start_soon(drive_uio(dut, {PULSE_PIN: src.level}))
+    rx = (await collect(host, {0: 2 * len(pulses)}))[0]
+    expect = []
+    for high, low in pulses:
+        expect += [(1, high), (0, low)]
+    dut._log.info(f"kenarlar: {decode(rx)}")
+    assert widths(decode(rx)) == expect[:-1]
+
+
+SNIFF_A, SNIFF_B = 14, 15                              # uio[6], uio[7]
+UART_BIT = CLK_HZ / 115200                             # 347.2 clock
+SNIFF_TICK = UART_BIT / 16                             # 21.7 clock
+
+
+@cocotb.test()
+async def test_uart_sniff_via_spi(dut):
+    """uart_sniff, tam sistem: iki SM bir UART baglantisinin iki yonunu dinler (115200 baud,
+    CLKDIV 21 + 180/256). Byte'lar dogru; word'ler zamana gore birlesince gonderim sirasi
+    cikar (iki start biti 30 clock = 1.4 tick aralikli olsa bile) ve damga farklari start
+    bitleri arasindaki farka bir tick icinde esit."""
+    a, b = UartLine(bit=UART_BIT), UartLine(bit=UART_BIT)
+    t = a.send_stream(5000, b"AT\r")
+    t = b.send_stream(t + 500, b"OK\r")
+    a.send(t + 2000, 0x5A)
+    b.send(t + 2030, 0xA5)                             # 30 clock sonra: sira korunmali
+    host = await start(dut)
+    cocotb.start_soon(drive_uio(dut, {SNIFF_A: a.level, SNIFF_B: b.level}))
+    sms = {sm: (pack_clkdiv(21, 180), pack_pinctrl_v1(out_count=0, set_count=0, in_base=pin,
+                                                      jmp_pin=pin))
+           for sm, pin in ((0, SNIFF_A), (1, SNIFF_B))}
+    await configure(host, program("uart_sniff.haay"), sms)
+    got = await collect(host, {0: len(a.good), 1: len(b.good)})
+    rx = {0: decode_sniff(got[0]), 1: decode_sniff(got[1])}
+    assert bytes(x for _, x in rx[0]) == b"AT\r\x5a"
+    assert bytes(x for _, x in rx[1]) == b"OK\r\xa5"
+    words = sorted(rx[0] + rx[1])
+    sent = sorted(a.good + b.good)
+    dut._log.info(f"zamana gore: {[(t, hex(x)) for t, x in words]}")
+    assert [x for _, x in words] == [x for _, x in sent]
+    t0, s0 = words[0][0], sent[0][0]
+    for (tw, _), (s, _) in zip(words, sent):
+        assert abs(((tw - t0) & CNT_MASK) - (s - s0)) <= SNIFF_TICK + 1, (tw - t0, s - s0)
