@@ -63,7 +63,15 @@ this against the table in that file.
 | `start(*sms)`, `stop(*sms)` | `03 00`, `02 00` | Read-modify-write of CTRL; the SMs given start in the same clock |
 | `send(sm, data, words=False)` | `03 01`, `1n`/`2n` | Four items into an empty TX FIFO, one into a FIFO that is not full; never overflows |
 | `receive(sm, n)` | `03 01`, `3n` | Four words from a full RX FIFO, one from a FIFO that is not empty; RX overflow raises |
+| `transfer(sm, data, n_rx, words=True)` | `03 01`, `3n`, `2n`/`1n` | Send and receive interleaved, for programs with a blocking PUSH (SPI, I2C); never overflows |
 | `clear_overflow(sm)` | `02 01` | Write 1 to clear both overflow flags |
+
+Programs with a blocking PUSH (`spi_master`, the I2C programs) stop while their RX FIFO is
+full and then take no more words from the TX FIFO. `send` followed by `receive` therefore
+locks up after four results: use `transfer`, which reads the RX FIFO first after every
+STATUS read and then writes the TX FIFO, both safe for the same STATUS value (the RX FIFO
+can only fill and the TX FIFO only empty in between). For SPI, `n_rx` is one less than the
+number of words, because the init word has no answer.
 
 Register values: `clkdiv(integer, frac)`, `clkdiv_for(clk_hz, tick_hz)` (nearest 1/256
 clock), `pinctrl(...)` (isa.md Section 9.4, all groups empty by default) and
@@ -86,7 +94,8 @@ is enough for loading, configuration and slow protocols.
 `host/tests/test_protoemu_host.py` (pytest, CPython) runs the library against a model of
 the host interface that records every frame: the info.md example frame by frame, frame
 formats, register encodings (PINCTRL against the encoder of the test benches, EXECCTRL
-against the assembler), configuration rules and flow control without overflow.
+against the assembler), configuration rules and flow control without overflow, including `transfer` against an SM
+that blocks on a full RX FIFO (and `send` then `receive` locking up on the same SM).
 
 `test/test_host_lib.py` (cocotb) runs the same library against the whole chip, through its
 pins, in RTL and gate-level simulation. The transport is the bit-banged SPI master of the
@@ -94,4 +103,5 @@ test bench (`test/common/host.py`); since the library is synchronous like on the
 test runs it in a thread with cocotb's `bridge` and `resume`, and every `xfer` drives one
 SPI frame in the simulation. Tests: the example above with a message longer than the TX
 FIFO, a UART loopback with two programs at two addresses (wrap from the module's
-EXECCTRL), and `configure` on a running SM.
+EXECCTRL), `configure` on a running SM, and an SPI flash write and read with `transfer`
+whose chip-select windows are longer than the FIFOs.

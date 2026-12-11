@@ -382,3 +382,65 @@ def test_receive_reports_lost_words():
 def test_receive_times_out():
     with pytest.raises(pe.ProtoEmuError, match="0 of 2"):
         pe.ProtoEmu(FakeChip(), max_polls=20).receive(0, 2)
+
+
+# ----------------------------------------------------------------------
+# transfer: 'push block' programlar (SPI, I2C)
+# ----------------------------------------------------------------------
+def blocking_sm(sm, every, silent=0):
+    """SPI/I2C programi gibi: her 'every' frame'de, RX FIFO dolu degilse TX'ten bir word
+    alir ve bir cevap (word ^ 0xFFFF) iter. RX doluyken durur (push block). Ilk 'silent'
+    word cevap uretmez (SPI'daki init word'u gibi)."""
+    count, seen = [0], [0]
+
+    def step(chip):
+        count[0] += 1
+        if count[0] % every or not chip.tx[sm] or len(chip.rx[sm]) == 4:
+            return
+        w = chip.tx[sm].pop(0)
+        seen[0] += 1
+        if seen[0] > silent:
+            chip.push_rx(sm, w ^ 0xFFFF)
+    return step
+
+
+def test_send_then_receive_deadlocks_on_blocking_sm():
+    """Neden transfer var: 4 cevaptan sonra SM durur, send() TX doldugu icin ilerleyemez."""
+    chip = FakeChip(blocking_sm(1, 1))
+    with pytest.raises(pe.ProtoEmuError, match="TX FIFO full"):
+        pe.ProtoEmu(chip, max_polls=200).send(1, list(range(12)), words=True)
+
+
+@pytest.mark.parametrize("every", [1, 2, 5])
+def test_transfer_blocking_sm(every):
+    words = [random.Random(every).getrandbits(32) for _ in range(37)]
+    chip = FakeChip(blocking_sm(1, every))
+    got = pe.ProtoEmu(chip).transfer(1, words, len(words))
+    assert got == [w ^ 0xFFFF for w in words]
+    assert chip.txovf == [0] * 4 and chip.rxovf == [0] * 4
+
+
+def test_transfer_silent_first_word():
+    """SPI gibi: init word'u cevap uretmez; n_rx = len(data) - 1."""
+    chip = FakeChip(blocking_sm(0, 2, silent=1))
+    got = pe.ProtoEmu(chip).transfer(0, [0x80000000] + list(range(10)), 10)
+    assert got == [w ^ 0xFFFF for w in range(10)]
+
+
+def test_transfer_bytes():
+    chip = FakeChip(blocking_sm(2, 3))
+    assert pe.ProtoEmu(chip).transfer(2, b"\x01\x02\x03\x04\x05", 5, words=False) == \
+        [0xFFFE, 0xFFFD, 0xFFFC, 0xFFFB, 0xFFFA]
+    assert all(f[0] in (0x03, 0x12, 0x32) for f in chip.frames)
+
+
+def test_transfer_reports_lost_words():
+    chip = FakeChip(blocking_sm(0, 1))
+    chip.rxovf[0] = 1
+    with pytest.raises(pe.ProtoEmuError, match="RX overflow"):
+        pe.ProtoEmu(chip).transfer(0, [1, 2], 2)
+
+
+def test_transfer_times_out_when_sm_never_answers():
+    with pytest.raises(pe.ProtoEmuError, match="transfer stalled, 4 of 6 items sent, 0 of 6"):
+        pe.ProtoEmu(FakeChip(), max_polls=30).transfer(0, list(range(6)), 6)

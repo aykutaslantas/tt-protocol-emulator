@@ -276,6 +276,49 @@ class ProtoEmu:
                 self.tx_bytes(sm, chunk)
             i += len(chunk)
 
+    def transfer(self, sm, data, n_rx, words=True):
+        """Gonder ve al, ic ice: 'push block' kullanan programlar icin (SPI, I2C).
+        Boyle bir SM, RX FIFO doluyken durur ve TX'ten yeni kelime almaz; send() ile
+        hepsini gonderip sonra receive() ile okumak 4 sonuctan sonra kilitlenir.
+        Her STATUS okumasindan sonra once RX okunur (dolu FIFO'dan 4, bos olmayandan 1),
+        sonra TX'e yazilir (bos FIFO'ya 4, dolu olmayana 1). Ikisi de ayni STATUS'a
+        gore guvenli: RX sadece dolabilir, TX sadece bosalabilir.
+        data: words=True ise 32 bit word'ler (TX_WORDS), False ise byte'lar (TX_BYTES).
+        n_rx: okunacak word sayisi (ornek: SPI'da init word'u cevap uretmez).
+        max_polls: art arda hicbir sey yapilamayan STATUS okumasi siniri."""
+        items = list(data)
+        out, i, idle = [], 0, 0
+        while i < len(items) or len(out) < n_rx:
+            st = self.status()
+            if tx_overflow(st, sm):
+                raise ProtoEmuError("TX overflow on SM %d" % sm)
+            if rx_overflow(st, sm):
+                raise ProtoEmuError("RX overflow on SM %d: words were lost" % sm)
+            moved = False
+            if len(out) < n_rx and not rx_empty(st, sm):
+                k = FIFO_DEPTH if rx_full(st, sm) and n_rx - len(out) >= FIFO_DEPTH else 1
+                out += self.rx_read(sm, k)
+                moved = True
+            if i < len(items):
+                n = FIFO_DEPTH if tx_empty(st, sm) else (0 if tx_full(st, sm) else 1)
+                if n:
+                    chunk = items[i:i + n]
+                    if words:
+                        self.tx_words(sm, chunk)
+                    else:
+                        self.tx_bytes(sm, chunk)
+                    i += len(chunk)
+                    moved = True
+            if moved:
+                idle = 0
+            else:
+                idle += 1
+                if idle > self.max_polls:
+                    raise ProtoEmuError("SM %d: transfer stalled, %d of %d items sent, "
+                                        "%d of %d words read" % (sm, i, len(items),
+                                                                 len(out), n_rx))
+        return out
+
     def receive(self, sm, n):
         """RX FIFO'dan n word: dolu FIFO'dan 4, bos olmayandan 1. RX overflow (kayip word)
         hata verir."""

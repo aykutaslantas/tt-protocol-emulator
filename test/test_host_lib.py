@@ -26,7 +26,8 @@ from cocotb.triggers import ClockCycles, FallingEdge                    # noqa: 
 import asm                                                              # noqa: E402
 import protoemu_host as ph                                              # noqa: E402
 from host import ProtoEmuHost                                           # noqa: E402
-from protoemu import uart_receive                                       # noqa: E402
+from models.spi_flash import SPISlave                                   # noqa: E402
+from protoemu import spi_init, spi_pinctrl, spi_xfer, uart_receive      # noqa: E402
 
 CLK_HZ = 40_000_000
 PROGRAMS = os.path.join(HERE, "..", "tools", "programs")
@@ -161,3 +162,49 @@ async def test_lib_configure_refuses_running_sm(dut):
     assert err is not None and "SM 2 is running" in err
     assert div == ph.clkdiv(7)
     assert ctrl == 0b0100
+
+
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_lib_spi_flash_transfer(dut):
+    """SPI master ('push block'), kutuphanenin transfer() fonksiyonuyla: bir CS penceresinde
+    14 byte yaz, ikincisinde 14 byte oku. Pencereler RX FIFO'dan (4 word) uzun: send() ve
+    sonra receive() burada kilitlenirdi; transfer() her STATUS'tan sonra once RX'i okur.
+    Pinler test.py'deki SPI sistem testleriyle ayni: MOSI uo_out[0], SCK uio[0], CS uio[1],
+    MISO uio[2]."""
+    emu = await start(dut)
+    slave = SPISlave()
+
+    async def pads():
+        # CS pull-up (surulmezken 1), SCK surulmezken 0
+        while True:
+            oe, uo = int(dut.uio_oe.value), int(dut.uio_out.value)
+            cs = (uo >> 1) & 1 if (oe >> 1) & 1 else 1
+            sck = uo & 1 if oe & 1 else 0
+            mosi = int(dut.uo_out.value) & 1
+            dut.uio_in.value = slave.miso << 2
+            slave.step(cs, sck, mosi)
+            await FallingEdge(dut.clk)
+
+    cocotb.start_soon(pads())
+    spi = module("spi_master")
+    data = list(range(0xA0, 0xAC))
+    write = [0x02, 0x40] + data
+    read = [0x03, 0x40] + [0] * len(data)
+    words = [spi_init()] + spi_xfer(write) + spi_xfer(read)
+
+    @bridge
+    def run():
+        emu.load(spi)
+        emu.configure(0, ph.clkdiv(2), spi_pinctrl(0, 8, 10))
+        emu.start(0)
+        rx = emu.transfer(0, words, len(words) - 1)       # init word'u cevap uretmez
+        return rx, emu.status()
+
+    rx, status = await run()
+    await ClockCycles(dut.clk, 200)                        # son CS kalksin
+    got = [w & 0xFF for w in rx[-len(data):]]
+    dut._log.info(f"okunan: {bytes(got).hex()}")
+    assert slave.transactions == [write, read], slave.transactions
+    assert list(slave.mem[0x40:0x40 + len(data)]) == data
+    assert got == data
+    assert not ph.rx_overflow(status, 0) and not ph.tx_overflow(status, 0)
