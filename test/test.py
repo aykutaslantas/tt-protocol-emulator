@@ -696,3 +696,171 @@ async def test_uart_sniff_via_spi(dut):
     t0, s0 = words[0][0], sent[0][0]
     for (tw, _), (s, _) in zip(words, sent):
         assert abs(((tw - t0) & CNT_MASK) - (s - s0)) <= SNIFF_TICK + 1, (tw - t0, s - s0)
+
+
+# ======================================================================
+# Eszamanlilik: UART TX, UART RX, SPI ve I2C dort SM'de ayni anda (63 / 64 word)
+# ======================================================================
+CONC_TX = 1                                            # uo_out[1]
+CONC_RX = 13                                           # uio[5]
+CONC_SDA = 11                                          # uio[3]; SCL = uio[4]
+
+
+async def concurrent_pads(dut, flash, eeprom, mon, timing, line, trace):
+    """Kartin butun cihazlari tek coroutine'de (uio_in'i tek yazan olsun): SPI flash,
+    open drain I2C hatti ve UART hat ureticisi. trace: SCK ve TX kenarlarinin clock'lari."""
+    sda_b, scl_b = CONC_SDA - 8, CONC_SDA - 7
+    psck, ptx, clock, n_log = 0, 0, 0, 0
+    while True:
+        oe, uo, out = int(dut.uio_oe.value), int(dut.uio_out.value), int(dut.uo_out.value)
+
+        def uio(p, idle):
+            b = p - 8
+            return (uo >> b) & 1 if (oe >> b) & 1 else idle
+
+        cs, sck = uio(SPI_CS, 1), uio(SPI_SCK, 0)
+        mosi, tx = (out >> SPI_MOSI) & 1, (out >> CONC_TX) & 1
+        for b in (sda_b, scl_b):
+            assert not ((oe >> b) & 1 and (uo >> b) & 1), f"uio[{b}] 1'e suruluyor"
+        sda = 0 if (oe >> sda_b) & 1 or eeprom.sda_low else 1
+        scl = 0 if (oe >> scl_b) & 1 or eeprom.scl_low else 1
+        dut.uio_in.value = ((flash.miso << (SPI_MISO - 8)) | (sda << sda_b) | (scl << scl_b)
+                            | (line.level(clock) << (CONC_RX - 8)))
+        flash.step(cs, sck, mosi)
+        mon.step(scl, sda)
+        timing.step(scl, sda)
+        eeprom.step(scl, sda)
+        if len(mon.log) != n_log:                           # I2C araligi: ilk S, son P
+            if mon.log[-1] in ("S", "P"):
+                trace["i2c"].append(clock)
+            n_log = len(mon.log)
+        if sck and not psck:
+            trace["sck"].append(clock)
+        if tx != ptx:
+            trace["tx"].append((clock, tx))
+        psck, ptx = sck, tx
+        trace["now"] = clock
+        await FallingEdge(dut.clk)
+        clock += 1
+
+
+async def serve(host, tx, n_rx, max_polls=4000):
+    """Dort SM'in FIFO'larini tek STATUS okumasiyla servis et. tx: {sm: [(frame, oge)]},
+    n_rx: {sm: beklenen word sayisi}."""
+    rx = {sm: [] for sm in n_rx}
+    for _ in range(max_polls):
+        if not any(tx.values()) and all(len(rx[sm]) >= n for sm, n in n_rx.items()):
+            return rx
+        status = await host.reg_read(REG_STATUS)
+        for sm, n in n_rx.items():
+            assert not rx_overflow(status, sm), f"SM{sm} RX overflow, STATUS = {status:#07x}"
+            if len(rx[sm]) < n and not rx_empty(status, sm):
+                rx[sm] += await host.rx_read(sm, 1)
+        for sm, items in tx.items():
+            if items and not tx_full(status, sm):
+                send, item = items.pop(0)
+                await send(sm, [item])
+    raise AssertionError(f"serve bitmedi: {[len(v) for v in tx.values()]} oge kaldi, "
+                         f"{[len(v) for v in rx.values()]} word okundu")
+
+
+@cocotb.test()
+async def test_four_protocols_concurrently_via_spi(dut):
+    """Dort protokol ayni anda, her biri kendi SM'inde: UART TX ve RX 115200 baud, SPI
+    6.67 MHz, I2C 400 kHz. Programlar ortak 64 word'un 63'unu kullanir. Veriler dogru ve
+    zamanlama tek basina kostuklarindaki gibi: her SPI byte'inda SCK periyodu tam 6 clock,
+    UART TX kenarlari bit izgarasinda (kesirli bolucunun 1 clock'u disinda), I2C pad'de
+    Fast-mode sinirlarinda. Dort transferin zaman araliklari gercekten ust uste biner."""
+    progs, base = [], 0
+    for name in ("uart_tx_wrap", "uart_rx_wrap", "spi_master", "i2c_master_fast"):
+        p = asm.assemble_file(os.path.join(PROGRAMS, name + ".haay"), base=base)
+        progs.append(p)
+        base += len(p.words)
+    assert base == 63, base
+    tx_p, rx_p, spi_p, i2c_p = progs
+
+    flash, eeprom, mon = SPISlave(), I2CSlave(), I2CMonitor()
+    flash.mem[0x40:0x48] = bytes(range(0xC0, 0xC8))
+    eeprom.mem[0x30:0x32] = b"\x7e\x81"
+    timing = I2cTiming(clock_ns=25)
+    line = UartLine(bit=UART_BIT)
+    uart_in, uart_out = b"rx-data", b"tx-data"
+    trace = {"sck": [], "tx": [], "i2c": [], "now": 0}
+
+    host = await start(dut)
+    cocotb.start_soon(concurrent_pads(dut, flash, eeprom, mon, timing, line, trace))
+    for p in progs:
+        await host.imem_write(p.base, p.words)
+    config = [
+        (pack_clkdiv(43, 103), pack_pinctrl_v1(out_base=CONC_TX, set_base=CONC_TX,
+                                               start_addr=tx_p.labels["entry"])),
+        (pack_clkdiv(21, 180), pack_pinctrl_v1(out_count=0, set_count=0, in_base=CONC_RX,
+                                               jmp_pin=CONC_RX, start_addr=rx_p.base)),
+        (pack_clkdiv(1), spi_pinctrl(SPI_MOSI, SPI_SCK, SPI_MISO, start_addr=spi_p.base)),
+        (pack_clkdiv(10), i2c_pinctrl(CONC_SDA, start_addr=i2c_p.base)),
+    ]
+    for sm, (div, pins) in enumerate(config):
+        await host.reg_write(REG_CLKDIV(sm), div)
+        await host.reg_write(REG_PINCTRL(sm), pins)
+    await host.reg_write(REG_EXECCTRL(0), tx_p.execctrl)
+    await host.reg_write(REG_EXECCTRL(1), rx_p.execctrl)
+    await host.reg_write(REG_CTRL, 0b1111)
+    rx_start = trace["now"] + 400                           # SM'ler calisiyor: hat baslasin
+    line.send_stream(rx_start, uart_in)
+
+    W, R = I2C_W, I2C_R
+    spi_words = [spi_init()] + spi_xfer([0x03, 0x40] + [0] * 8)
+    i2c_words = [i2c_start(), i2c_write(W), i2c_write(0x30), i2c_start(), i2c_write(R),
+                 i2c_read(ack=True), i2c_read(ack=False), i2c_stop()]
+    tx = {0: [(host.tx_bytes, b) for b in uart_out],
+          2: [(host.tx_words, w) for w in spi_words],
+          3: [(host.tx_words, w) for w in i2c_words]}
+    rx = await serve(host, tx, {1: len(uart_in), 2: 10, 3: 5})
+    await ClockCycles(dut.clk, 4 * int(10 * UART_BIT))     # TX FIFO'sundaki son byte'lar
+
+    # --- veri ---
+    assert bytes(w >> 24 for w in rx[1]) == uart_in
+    assert bytes(w & 0xFF for w in rx[2][2:]) == bytes(range(0xC0, 0xC8))
+    assert flash.transactions == [[0x03, 0x40] + [0] * 8], flash.transactions
+    res = [i2c_result(w) for w in rx[3]]
+    assert res[3:] == [(0x7E, 0), (0x81, 1)], res
+    assert mon.log == ["S", (W, 0), (0x30, 0), "S", (R, 0), (0x7E, 0), (0x81, 1), "P"], mon.log
+
+    # --- UART TX: kenarlardan frame'leri coz, her kenar bit izgarasinda ---
+    edges = trace["tx"][1:]                                 # ilki idle'a (1) yukselme
+    sent, i = [], 0
+    while i < len(edges):
+        t0, level = edges[i]
+        assert level == 0, edges[i]
+        bits, j = {}, i
+        while j < len(edges) and edges[j][0] - t0 < 9.5 * UART_BIT:
+            k = round((edges[j][0] - t0) / UART_BIT)
+            assert abs(edges[j][0] - t0 - k * UART_BIT) <= 1.5, (j, edges[j][0] - t0)
+            bits[k] = edges[j][1]
+            j += 1
+        value, level = 0, 0
+        for k in range(1, 9):
+            level = bits.get(k, level)
+            value |= level << (k - 1)
+        sent.append(value)
+        i = j
+    assert bytes(sent) == uart_out, bytes(sent)
+
+    # --- SPI: byte icinde SCK periyodu sabit ---
+    sck = trace["sck"]
+    assert len(sck) == 80, len(sck)
+    periods = {b - a for n in range(10) for a, b in zip(sck[8 * n:8 * n + 7],
+                                                        sck[8 * n + 1:8 * n + 8])}
+    assert periods == {6}, periods
+
+    # --- I2C: Fast-mode ---
+    assert timing.violations("fast") == [], timing.violations("fast")
+
+    # --- gercekten es zamanli: her transferin basladigi an digerlerinin bitisinden once ---
+    spans = {"uart_tx": (edges[0][0], edges[-1][0]),
+             "uart_rx": (rx_start, rx_start + 10 * UART_BIT * len(uart_in)),
+             "spi": (sck[0], sck[-1]),
+             "i2c": (trace["i2c"][0], trace["i2c"][-1])}
+    dut._log.info(f"aktif araliklar (clock): {spans}")
+    overlap = (max(a for a, _ in spans.values()), min(b for _, b in spans.values()))
+    assert overlap[0] < overlap[1], spans
