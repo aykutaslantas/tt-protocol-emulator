@@ -21,8 +21,9 @@ sys.path.insert(0, os.path.join(HERE, "..", "tools"))
 import cocotb                                                           # noqa: E402
 from cocotb.clock import Clock                                          # noqa: E402
 from cocotb.task import bridge, resume                                  # noqa: E402
-from cocotb.triggers import ClockCycles, FallingEdge                    # noqa: E402
+from cocotb.triggers import ClockCycles, FallingEdge, Timer             # noqa: E402
 
+import protoemu_spi                                                     # noqa: E402
 import asm                                                              # noqa: E402
 import protoemu_host as ph                                              # noqa: E402
 from host import ProtoEmuHost                                           # noqa: E402
@@ -64,6 +65,68 @@ async def start(dut):
     dut.rst_n.value = 1
     await ClockCycles(dut.clk, 10)
     return ph.ProtoEmu(CocotbTransport(host), max_polls=2000)
+
+
+class SimPin:
+    """machine.Pin gibi value(): cipin bir pad'i. Her erisim simulasyonda PIN_NS surer
+    (MicroPython'da oldugu gibi okuma, surulen kenardan sonraki bir ana denk gelir)."""
+
+    PIN_NS = 150                    # 6 clock: cipin MISO gecikmesinden (4 clock) uzun
+
+    def __init__(self, dut, signal, bit):
+        self.dut, self.signal, self.bit = dut, signal, bit
+        self.value = resume(self._value)
+
+    async def _value(self, v=None):
+        await Timer(self.PIN_NS, unit="ns")
+        port = getattr(self.dut, self.signal)
+        if v is None:
+            return (int(port.value) >> self.bit) & 1
+        port.value = (int(port.value) & ~(1 << self.bit)) | (v << self.bit)
+        await Timer(1, unit="ps")           # yazma bir sonraki erisimden once islensin
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_lib_bitbang_transport(dut):
+    """protoemu_spi.BitBangSpi cipin pinlerinde: STATUS, REG_WRITE/REG_READ ve UART
+    loopback (IMEM_WRITE, TX_BYTES, RX_READ). Okumalar MISO'nun ornekleme anina bagli."""
+    await start(dut)
+    rx_mod = module("uart_rx_wrap")
+    tx_mod = module("uart_tx", base=len(rx_mod.WORDS))
+    pin = 8                                                  # uio[0]
+
+    async def wire_uio0():                                   # test_lib_uart_loopback'teki kablo
+        while True:
+            oe = int(dut.uio_oe.value) & 1
+            dut.uio_in.value = (int(dut.uio_out.value) & 1) if oe else 1
+            await FallingEdge(dut.clk)
+
+    cocotb.start_soon(wire_uio0())
+
+    @bridge
+    def run():
+        spi = protoemu_spi.BitBangSpi(cs=SimPin(dut, "ui_in", 4), sck=SimPin(dut, "ui_in", 5),
+                                      mosi=SimPin(dut, "ui_in", 6),
+                                      miso=SimPin(dut, "uo_out", 7))
+        emu = ph.ProtoEmu(spi, max_polls=2000)
+        emu.check_link()
+        emu.reg_write(ph.REG_CLKDIV(3), 0xA5C35A00)
+        assert emu.reg_read(ph.REG_CLKDIV(3)) == 0xA5C35A00
+        emu.load(rx_mod)
+        emu.load(tx_mod)
+        emu.configure(0, ph.clkdiv_for(CLK_HZ, 8 * 1_250_000),
+                      ph.pinctrl(out_base=pin, out_count=1, set_base=pin, set_count=1,
+                                 start_addr=tx_mod.LABELS["entry"]),
+                      ph.execctrl(tx_mod))
+        emu.configure(1, ph.clkdiv_for(CLK_HZ, 16 * 1_250_000),
+                      ph.pinctrl(in_base=pin, jmp_pin=pin, start_addr=rx_mod.BASE),
+                      ph.execctrl(rx_mod))
+        emu.start(0, 1)
+        emu.send(0, b"bits")
+        return bytes(w >> 24 for w in emu.receive(1, 4))
+
+    got = await run()
+    assert got == b"bits", got
 
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
