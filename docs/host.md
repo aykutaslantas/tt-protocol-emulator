@@ -19,6 +19,31 @@ transport.xfer(data: bytes) -> bytes
 read on MISO, one per byte sent. The timing rules (SCK limits, CS_n high for at least two
 clocks between frames) are in isa.md Section 3.7.
 
+### Bit-banged transport
+
+`host/protoemu_spi.py` provides `BitBangSpi`, a transport on four pin objects. A pin object
+is anything with the `value()` method of MicroPython's `machine.Pin`; the caller creates
+them, so the module knows no board and no GPIO numbers.
+
+```python
+from machine import Pin
+from protoemu_spi import BitBangSpi
+
+transport = BitBangSpi(cs=Pin(CS_GPIO, Pin.OUT),      # to ui_in[4]
+                       sck=Pin(SCK_GPIO, Pin.OUT),    # to ui_in[5]
+                       mosi=Pin(MOSI_GPIO, Pin.OUT),  # to ui_in[6]
+                       miso=Pin(MISO_GPIO, Pin.IN))   # from uo_out[7]
+```
+
+MISO is read before SCK is raised, not after. The chip drives the next MISO bit 3 to 4
+clocks after the rising edge (isa.md Section 3.7). A hardware SPI master samples on the
+edge itself, but a software read that follows `sck.value(1)` comes later than that and
+would return the next bit.
+
+The optional `delay` callable runs after every SCK edge and CS change. MicroPython pin
+calls are far slower than the limits of Section 3.7, so it is only needed by a host with
+fast pin access.
+
 ## Programs
 
 Programs come from the assembler as MicroPython modules:
@@ -90,6 +115,11 @@ host can run these frames needs a fast transport. A bit-banged transport in Micr
 is enough for loading, configuration and slow protocols.
 
 ## Tests
+
+`host/tests/test_protoemu_spi.py` checks `BitBangSpi` at pin level (bit order, CS windows,
+delays, CS released after an interrupted frame), and one test in `test/test_host_lib.py`
+drives the chip through it with simulated pins whose every access takes longer than the
+MISO delay of the chip.
 
 `host/tests/test_protoemu_host.py` (pytest, CPython) runs the library against a model of
 the host interface that records every frame: the info.md example frame by frame, frame
