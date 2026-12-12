@@ -212,6 +212,15 @@ def test_clkdiv_for_rounds_to_nearest():
         assert abs(period - CLK / tick) <= 1 / 512 + 1e-9
 
 
+def test_clkdiv_for_up_never_faster():
+    """up=True: tick periyodu istenenden hic kisa degil, en fazla 1/256 clock uzun."""
+    for tick in random.Random(3).sample(range(700, CLK), 200):
+        word = pe.clkdiv_for(CLK, tick, up=True)
+        period = (word >> 16) + ((word >> 8) & 0xFF) / 256
+        assert 0 <= period - CLK / tick < 1 / 256 + 1e-9
+    assert pe.clkdiv_for(CLK, 1_000_000, up=True) == pe.clkdiv(40)   # tam bolunende ayni
+
+
 def test_clkdiv_limits():
     with pytest.raises(ValueError):
         pe.clkdiv_for(CLK, 2 * CLK)
