@@ -1,0 +1,24 @@
+# spi_slave.sby - SymbiYosys: sby -f spi_slave.sby
+#   prove: host isa.md 3.7 kurallarina uydukca, her byte dogru ve kayipsiz teslim edilir
+#   cover: byte teslimi, CS-hold yarisi, ikinci frame
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 45
+
+[engines]
+prove: abc pdr
+cover: smtbmc yices
+
+[script]
+read -formal spi_slave.v
+read -formal spi_slave_props.sv
+prep -top spi_slave_props
+
+[files]
+../../src/spi_slave.v
+spi_slave_props.sv
