@@ -97,13 +97,18 @@ def clkdiv(integer, frac=0):
     return (integer << 16) | (frac << 8)
 
 
-def clkdiv_for(clk_hz, tick_hz):
+def clkdiv_for(clk_hz, tick_hz, up=False):
     """tick_hz'e en yakin CLKDIV (1/256 clock adim). Ornek: UART TX 8 tick/bit ->
-    clkdiv_for(40_000_000, 8 * 115200) = 43 + 103/256."""
+    clkdiv_for(40_000_000, 8 * 115200) = 43 + 103/256.
+    up=True: tick hizi tick_hz'i asmasin diye yukari yuvarlar (I2C gibi ust sinirli
+    protokoller: 400 kHz'de en yakin deger frekansi sinirin biraz ustune cikarir)."""
     if tick_hz <= 0 or tick_hz > clk_hz:
         raise ValueError("tick rate must be in (0, clk_hz], got %r" % (tick_hz,))
     # tamsayi aritmetigi: 256 * clk / tick, en yakina yuvarla
-    q = (256 * clk_hz * 2 + tick_hz) // (2 * tick_hz)
+    if up:
+        q = (256 * clk_hz + tick_hz - 1) // tick_hz
+    else:
+        q = (256 * clk_hz * 2 + tick_hz) // (2 * tick_hz)
     integer, frac = q >> 8, q & 0xFF
     if integer > 0xFFFF:
         raise ValueError("tick rate too low: CLKDIV integer part %d > 65535" % integer)

@@ -25,9 +25,14 @@ from cocotb.triggers import ClockCycles, FallingEdge                    # noqa: 
 
 import asm                                                              # noqa: E402
 import protoemu_host as ph                                              # noqa: E402
+import protoemu_protocols as pp                                         # noqa: E402
 from host import ProtoEmuHost                                           # noqa: E402
+from i2c_timing import I2cTiming                                        # noqa: E402
+from models.i2c_eeprom import I2CMonitor, I2CSlave                      # noqa: E402
 from models.spi_flash import SPISlave                                   # noqa: E402
 from protoemu import spi_init, spi_pinctrl, spi_xfer, uart_receive      # noqa: E402
+# Kartin pinleri (pull-up'lar, cihazlar): system testlerinin pad modelleri
+from test import I2C_SDA, SPI_MISO, SPI_MOSI, SPI_SCK, i2c_pads, spi_pads  # noqa: E402
 
 CLK_HZ = 40_000_000
 PROGRAMS = os.path.join(HERE, "..", "tools", "programs")
@@ -101,9 +106,10 @@ async def test_lib_uart_tx(dut):
 
 @cocotb.test(timeout_time=2, timeout_unit="ms")
 async def test_lib_uart_loopback(dut):
-    """Iki program iki adreste (uart_rx_wrap 0'da, uart_tx 10'da), wrap'li RX'in EXECCTRL'i
-    modulden. SM0 TX -> uio[0] -> SM1 RX; host 4 byte gonderip 4 word okur, mesaj iki
-    FIFO'dan da uzun."""
+    """UartTx ve UartRx (protoemu_protocols.py): iki program iki adreste (uart_rx_wrap 0'da,
+    uart_tx 10'da), wrap'li RX'in EXECCTRL'i modulden, iki SM ayni anda baslar.
+    SM0 TX -> uio[0] -> SM1 RX; host 4 byte gonderip 4 byte okur, mesaj iki FIFO'dan da
+    uzun. 1.25 Mbaud = 32 clock/bit (gl_test kisa kalsin)."""
     emu = await start(dut)
 
     async def wire_uio0():
@@ -123,17 +129,13 @@ async def test_lib_uart_loopback(dut):
     def run():
         emu.load(rx_mod)
         emu.load(tx_mod)
-        # 32 clock/bit: TX 8 tick x CLKDIV 4, RX 16 tick x CLKDIV 2 (gl_test kisa kalsin)
-        emu.configure(0, ph.clkdiv(4),
-                      ph.pinctrl(out_base=pin, out_count=1, set_base=pin, set_count=1,
-                                 start_addr=tx_mod.LABELS["entry"]))
-        emu.configure(1, ph.clkdiv(2), ph.pinctrl(in_base=pin, jmp_pin=pin),
-                      ph.execctrl(rx_mod))
+        tx = pp.UartTx(emu, 0, tx_mod, pin=pin, baud=1_250_000)
+        rx = pp.UartRx(emu, 1, rx_mod, pin=pin, baud=1_250_000)
         emu.start(0, 1)
         got = b""
-        for i in range(0, len(msg), 4):                      # 4 byte gonder, 4 word oku
-            emu.send(0, msg[i:i + 4])
-            got += bytes(w >> 24 for w in emu.receive(1, 4))
+        for i in range(0, len(msg), 4):                      # 4 byte gonder, 4 byte oku
+            tx.write(msg[i:i + 4])
+            got += rx.read(4)
         return got
 
     got = await run()
@@ -208,3 +210,59 @@ async def test_lib_spi_flash_transfer(dut):
     assert list(slave.mem[0x40:0x40 + len(data)]) == data
     assert got == data
     assert not ph.rx_overflow(status, 0) and not ph.tx_overflow(status, 0)
+@cocotb.test(timeout_time=2, timeout_unit="ms")
+async def test_lib_spi_flash(dut):
+    """SpiMaster, spi_master_v2.haay (side-set), CLKDIV 1 = 8 MHz SCK: flash'a iki byte yaz,
+    ayri bir CS penceresinde geri oku. Flash modeli uio pinlerinde, mode 0 denetimiyle."""
+    emu = await start(dut)
+    slave, stats = SPISlave(), {"edges": 0}
+    cocotb.start_soon(spi_pads(dut, slave, stats))
+    mod = module("spi_master_v2")
+
+    @bridge
+    def run():
+        emu.load(mod)
+        spi = pp.SpiMaster(emu, 0, mod, mosi=SPI_MOSI, sck=SPI_SCK, miso=SPI_MISO)
+        emu.start(0)
+        spi.transfer(b"\x02\x10\xde\xad")
+        return spi.transfer(b"\x03\x10\x00\x00")
+
+    rx = await run()
+    await ClockCycles(dut.clk, 100)                          # son CS kalksin
+    assert rx[2:] == b"\xde\xad", rx.hex()
+    assert slave.transactions == [[0x02, 0x10, 0xDE, 0xAD], [0x03, 0x10, 0x00, 0x00]]
+    assert stats["edges"] == 64
+
+
+@cocotb.test(timeout_time=3, timeout_unit="ms")
+async def test_lib_i2c_eeprom_400khz(dut):
+    """I2cMaster, i2c_master_v2.haay, 400 kHz: probe, yazma, repeated START ile okuma, olmayan
+    adrese yazmada I2cNack. Pad'de Fast-mode zamanlamasi olculur (tools/i2c_timing.py)."""
+    emu = await start(dut)
+    slave, mon, timing = I2CSlave(), I2CMonitor(), I2cTiming(clock_ns=25)
+    cocotb.start_soon(i2c_pads(dut, slave, mon, timing))
+    mod = module("i2c_master_v2")
+
+    @bridge
+    def run():
+        emu.load(mod)
+        i2c = pp.I2cMaster(emu, 0, mod, sda=I2C_SDA, freq=400_000)
+        emu.start(0)
+        found = [i2c.probe(0x50), i2c.probe(0x51)]
+        i2c.write(0x50, b"\x20\x5a\xa5")
+        data = i2c.write_read(0x50, b"\x20", 2)
+        try:
+            i2c.write(0x51, b"\x00")
+            nack = None
+        except pp.I2cNack as e:
+            nack = str(e)
+        return found, data, nack
+
+    found, data, nack = await run()
+    await ClockCycles(dut.clk, 4000)                         # son STOP
+    dut._log.info("Fast-mode zamanlama (pad):\n" + timing.report("fast"))
+    assert found == [True, False]
+    assert data == b"\x5a\xa5", data.hex()
+    assert bytes(slave.mem[0x20:0x22]) == b"\x5a\xa5"
+    assert nack is not None and "0x51" in nack
+    assert timing.violations("fast") == [], timing.violations("fast")
