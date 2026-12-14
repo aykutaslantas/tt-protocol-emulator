@@ -1,0 +1,82 @@
+; ps2_host.haay - PS/2 host (keyboard, mouse): receives frames from the device and sends
+; command bytes to it. 23 words, two entry points.
+;
+; PS/2 lines: CLK and DATA, both open drain with pull-ups; the DEVICE drives the clock
+; (10-16.7 kHz). A frame is 11 bits: start (0), 8 data bits LSB first, odd parity, stop (1).
+;   device -> host: the device changes DATA while CLK is high; the host reads it while
+;                   CLK is low (after the falling edge).
+;   host -> device: the host pulls CLK low for at least 100 us (inhibit), pulls DATA low
+;                   (start bit) and releases CLK (request to send). The device then clocks
+;                   in 8 data bits, parity and stop on its rising edges; the host changes
+;                   DATA while CLK is low. After the stop bit the device pulls DATA low for
+;                   one more clock (ACK).
+;
+; Entry 'rx' (address 0): receive frames forever. One RX word per frame (push noblock: the
+;   device cannot be paused, a lost frame sets RX overflow in STATUS):
+;     [21] start, [29:22] data, [30] parity, [31] stop; bits [20:0] are not defined.
+;   The host checks start = 0, stop = 1 and odd parity. The SM counts 11 falling edges;
+;   if it was enabled in the middle of a frame, the checks fail: stop the SM and enable it
+;   again while the line is idle.
+; Entry 'tx': send one byte, then continue at 'rx'. Stop the SM, set start_addr to 'tx'
+;   in PINCTRL, enable it and write one TX word, MSB first: the 10 bits after the start bit
+;   (8 data bits LSB first, odd parity, stop = 1), each INVERTED (1 = pull DATA low),
+;   in [31:22]. The SM pushes one RX word when the device has answered:
+;     0x7FFFFFFF ACK, 0xFFFFFFFF no ACK (DATA high in the ACK clock).
+;   This word cannot be mistaken for a frame: bits [20:0] are all 1.
+;
+; Configuration (PINCTRL):
+;   in_base  = DATA, CLK = DATA + 1      (both uio pins, 8..15, external pull-ups)
+;   set_base = DATA, set_count = 2       (set pindirs: bit 0 DATA, bit 1 CLK)
+;   out_base = DATA, out_count = 1       (out pindirs: DATA)
+;   out_shiftdir = 1 (MSB first), in_shiftdir = 0 (shift right)
+; EXECCTRL: from the assembler (wrap). release_on_disable is recommended: stopping the SM
+;   in the middle of 'tx' then releases CLK and DATA.
+; CLKDIV 40 at 40 MHz: 1 us per tick. The SM holds CLK low for 128 ticks (>= 100 us): the
+;   first set, set x, 25 x 5 in hold and the set of BOTH_LOW (measured in the core test).
+;   The program reads DATA at most one tick (plus 3 clocks: output register and input
+;   synchronizer) after the falling edge, while CLK is low (at least 30 us), and changes
+;   DATA in the same time after the falling edge. Tested at CLKDIV 40 and 400 (10 us per
+;   tick, inhibit 1.28 ms) against devices at 10 and 16.7 kHz that change DATA only 5 us
+;   after the rising edge (the limit of the specification).
+; Open drain: the pin values stay 0 and only pindirs drives the lines.
+
+.define DATA 0                  ; relative pins: in_base
+.define CLK  1
+.define RELEASE  0b00           ; SET values: [0] DATA, [1] CLK; 1 = pull low
+.define DATA_LOW 0b01
+.define CLK_LOW  0b10
+.define BOTH_LOW 0b11
+
+; --- device -> host ---
+rx:
+.wrap_target
+        set x, 10               ; 11 bits
+rxbit:
+        wait 0 pin CLK          ; falling edge: DATA is valid while CLK is low
+        in pins, 1              ; DATA -> ISR[31], shifting right
+        wait 1 pin CLK
+        jmp x--, rxbit
+        push noblock            ; frame in [31:21]
+.wrap
+
+; --- host -> device ---
+tx:
+        pull block              ; 10 inverted bits in [31:22]
+        set pindirs, CLK_LOW    ; inhibit
+        set x, 24
+hold:
+        jmp x--, hold [4]       ; 25 x 5 ticks
+        set pindirs, BOTH_LOW   ; start bit
+        set pindirs, DATA_LOW   ; release CLK: request to send
+        set x, 9                ; 8 data bits, parity, stop
+txbit:
+        wait 0 pin CLK          ; device pulls CLK low: change DATA now
+        out pindirs, 1          ; 1 = pull DATA low (bit 0)
+        wait 1 pin CLK          ; device reads DATA on the rising edge
+        jmp x--, txbit
+        wait 0 pin CLK          ; ACK clock: the device holds DATA low
+        in x, 31                ; x = 0xFFFFFFFF after the loop: ISR[31:1] = 1
+        in pins, 1              ; DATA -> ISR[31]: 0x7FFFFFFF ACK, 0xFFFFFFFF no ACK
+        wait 1 pin CLK
+        push block
+        jmp rx
