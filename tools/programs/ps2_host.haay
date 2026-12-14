@@ -31,11 +31,12 @@
 ;   out_shiftdir = 1 (MSB first), in_shiftdir = 0 (shift right)
 ; EXECCTRL: from the assembler (wrap). release_on_disable is recommended: stopping the SM
 ;   in the middle of 'tx' then releases CLK and DATA.
-; CLKDIV 40 at 40 MHz: 1 us per tick, the inhibit lasts 1 + 25 x 5 = 126 ticks (>= 100 us).
+; CLKDIV 40 at 40 MHz: 1 us per tick. The SM holds CLK low for 128 ticks (>= 100 us): the
+;   first set, set x, 25 x 5 in hold and the set of BOTH_LOW (measured in the core test).
 ;   The program reads DATA at most one tick (plus 3 clocks: output register and input
 ;   synchronizer) after the falling edge, while CLK is low (at least 30 us), and changes
 ;   DATA in the same time after the falling edge. Tested at CLKDIV 40 and 400 (10 us per
-;   tick, inhibit 1.26 ms) against devices at 10 and 16.7 kHz that change DATA only 5 us
+;   tick, inhibit 1.28 ms) against devices at 10 and 16.7 kHz that change DATA only 5 us
 ;   after the rising edge (the limit of the specification).
 ; Open drain: the pin values stay 0 and only pindirs drives the lines.
 

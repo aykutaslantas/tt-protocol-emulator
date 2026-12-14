@@ -2,18 +2,9 @@
 """
 ps2_host.haay, ISS uzerinde (cip seviyesi gecikmelerle), PS/2 cihaz modeline karsi.
 
-Cihaz modeli (Ps2Device) PS/2'nin elektriksel arayuzunu taklit eder: CLK'yi cihaz uretir,
-iki hat da open drain. Zamanlama kurallari (IBM PS/2 Technical Reference; Chapweske,
-"The PS/2 Mouse/Keyboard Protocol"):
-  - CLK 10..16.7 kHz: yari periyot 30..50 us
-  - cihaz -> host: DATA, CLK yuksekken degisir; kenarlardan en az 5 us uzakta
-  - host -> cihaz: host CLK'yi en az 100 us dusuk tutar (inhibit), DATA'yi dusurur, CLK'yi
-    birakir (request to send). Cihaz 10 clock uretir, DATA'yi yukselen kenarda okur
-    (8 veri, parity, stop); host DATA'yi sadece CLK dusukken degistirir. Sonra cihaz bir
-    clock boyunca DATA'yi dusuk tutar (ACK).
-  - host CLK'yi cihaz gonderirken dusurirse (inhibit), cihaz frame'i birakir ve hat
-    serbest kalinca bastan gonderir.
-Model kurallara uymayan her seyi errors'a yazar; testler errors == [] ister.
+Cihaz modeli ve frame yardimcilari: test/common/models/ps2.py (RTL core ve system
+testleri de ayni dosyayi kullanir; zamanlama kurallari orada). Model kurallara uymayan
+her seyi errors'a yazar; testler errors == [] ister.
 """
 
 import pathlib
@@ -22,173 +13,35 @@ import sys
 import pytest
 
 HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
+sys.path.insert(0, str(ROOT / "test" / "common"))
 
+from models.ps2 import (ACK, NACK, Ps2Device as _Ps2Device, decode_frame,   # noqa: E402
+                        tx_word)
 from test_iss_programs import Board, RxDrain, TxFeeder, clkdiv, pinctrl   # noqa: E402
 
 DATA, CLK = 8, 9                # uio[0], uio[1]
 US = 40                         # 40 MHz: 1 us = 40 clock
+NS_PER_CLOCK = 25
 PINS = dict(in_base=DATA, set_base=DATA, set_count=2, out_base=DATA, out_count=1,
             out_shiftdir=1, in_shiftdir=0)
-ACK, NACK = 0x7FFFFFFF, 0xFFFFFFFF
 
 
-def odd_parity(byte):
-    return 1 ^ (bin(byte).count("1") & 1)
-
-
-def frame_bits(byte):
-    """11 bit: start, veri LSB once, tek parity, stop."""
-    return [0] + [(byte >> i) & 1 for i in range(8)] + [odd_parity(byte), 1]
-
-
-def decode_frame(word):
-    """RX word -> (byte, hatalar). [21] start, [29:22] veri, [30] parity, [31] stop."""
-    start, byte, par, stop = (word >> 21) & 1, (word >> 22) & 0xFF, (word >> 30) & 1, word >> 31
-    errors = []
-    if start != 0:
-        errors.append("start")
-    if stop != 1:
-        errors.append("stop")
-    if par != odd_parity(byte):
-        errors.append("parity")
-    return byte, errors
-
-
-def tx_word(byte):
-    """Host -> cihaz: start'tan sonraki 10 bit (veri, parity, stop), ters, [31:22]."""
-    bits = frame_bits(byte)[1:]
-    w = 0
-    for i, b in enumerate(bits):
-        w |= (1 - b) << (31 - i)
-    return w
-
-
-class Ps2Device:
-    """PS/2 cihazi (klavye gibi). send: gonderilecek byte'lar; received: host'tan gelenler.
-    half: CLK yari periyodu (clock). answer: alinan her komuta gonderilecek cevap (0xFA)
-    ya da None. ack: host -> cihaz frame'inde ACK verilsin mi."""
+class Ps2Device(_Ps2Device):
+    """Ortak model, ISS Board'una bagli: sureler clock cinsinden verilir, model ns gorur."""
 
     def __init__(self, send=(), half=40 * US, answer=0xFA, ack=True, start=50 * US,
                  bad_parity=(), data_delay=None):
-        self.queue = list(send)
-        # cihaz -> host: DATA, yukselen kenardan data_delay clock sonra degisir. Spec'in
-        # en kotu durumu 5 us (kenardan en az 5 us uzak); varsayilan yari periyodun ortasi.
-        self.data_delay = half // 2 if data_delay is None else data_delay
-        self.bad_parity = set(bad_parity)     # bu byte'lar yanlis parity ile gonderilir
-        self.half = half
-        self.answer, self.ack = answer, ack
-        self.sent, self.received, self.errors = [], [], []
-        self.pull_clk = self.pull_data = False
-        self.t = 0
-        self.state = "idle"
-        self.next_t = start             # bir sonraki olay zamani
-        self.inhibit_from = None
-        self.aborted = 0
+        ns = NS_PER_CLOCK
+        super().__init__(send=send, half=half * ns, answer=answer, ack=ack, start=start * ns,
+                         bad_parity=bad_parity,
+                         data_delay=None if data_delay is None else data_delay * ns)
 
-    # --- hat ---
-    def _apply(self, board):
-        pl = board.pull_low & ~((1 << DATA) | (1 << CLK))
-        if self.pull_data:
-            pl |= 1 << DATA
-        if self.pull_clk:
-            pl |= 1 << CLK
-        board.pull_low = pl
-
-    def _host_pulls_clk(self, board):
-        return board.line(CLK) == 0 and not self.pull_clk
-
-    def _host_pulls_data(self, board):
-        return board.line(DATA) == 0 and not self.pull_data
-
-    # --- durum makinesi, her clock ---
     def clock(self, board):
-        self.t += 1
-        t = self.t
-        if self.state in ("idle", "tx") and self._host_pulls_clk(board):
-            if self.state == "tx":                      # gonderim kesildi: sonra tekrar
-                self.queue.insert(0, self.cur)
-                self.aborted += 1
-            self.state, self.inhibit_from = "inhibit", t
-            self.pull_clk = self.pull_data = False
-        if self.state == "inhibit":
-            if board.line(CLK) == 1:                    # host CLK'yi birakti
-                held = (t - self.inhibit_from) / US
-                if self._host_pulls_data(board):        # request to send
-                    if held < 100:
-                        self.errors.append(f"inhibit {held:.1f} us < 100 us")
-                    self.state, self.k, self.next_t = "rx", 0, t + self.half
-                    self.rx_bits = []
-                else:
-                    self.state, self.next_t = "idle", t + 50 * US
-        elif self.state == "idle" and self.queue and t >= self.next_t:
-            self.cur = self.queue.pop(0)
-            self.bits, self.k = frame_bits(self.cur), 0
-            if self.cur in self.bad_parity:
-                self.bits[9] ^= 1
-            self.state, self.phase, self.next_t = "tx", "data", t
-        elif self.state == "tx" and t >= self.next_t:
-            self._tx_step(t)
-        elif self.state in ("rx", "ack") and t >= self.next_t:
-            self._rx_step(board, t)
-        elif self.state == "rx" and not self.pull_clk and self.k > 0:
-            # CLK yuksekken host DATA'yi degistirmemeli (sadece CLK dusukken)
-            if board.line(DATA) != self.last_data and t > self.rise_t + 2:
-                self.errors.append(f"host DATA'yi CLK yuksekken degistirdi (bit {self.k})")
-        self._apply(board)
-
-    def _tx_step(self, t):
-        h = self.half
-        if self.phase == "data":                        # CLK yuksek: DATA degisir
-            self.pull_data = self.bits[self.k] == 0
-            self.phase, self.next_t = "fall", t + h - self.data_delay
-        elif self.phase == "fall":
-            self.pull_clk = True
-            self.phase, self.next_t = "rise", t + h
-        else:                                           # rise
-            self.pull_clk = False
-            self.k += 1
-            if self.k == 11:
-                self.pull_data = False
-                self.sent.append(self.cur)
-                self.state, self.next_t = "idle", t + 2 * h
-            else:
-                self.phase, self.next_t = "data", t + self.data_delay
-
-    def _rx_step(self, board, t):
-        h = self.half
-        if self.state == "ack":
-            if self.pull_clk:                           # ACK clock'unun sonu
-                self.pull_clk = self.pull_data = False
-                self.state, self.next_t = "idle", t + 2 * h
-                if self.answer is not None and self.received:
-                    self.queue.append(self.answer)
-            else:
-                self.pull_clk = True
-                self.next_t = t + h
-            return
-        if not self.pull_clk:                           # dusen kenar
-            self.pull_clk = True
-            self.next_t = t + h
-        else:                                           # yukselen kenar: oku
-            self.pull_clk = False
-            self.rise_t = t
-            bit = board.line(DATA)
-            self.last_data = bit
-            self.rx_bits.append(bit)
-            self.k += 1
-            self.next_t = t + h
-            if self.k == 10:                            # 8 veri, parity, stop
-                bits = self.rx_bits
-                byte = sum(b << i for i, b in enumerate(bits[:8]))
-                if bits[8] != odd_parity(byte):
-                    self.errors.append(f"parity {byte:#04x}")
-                if bits[9] != 1:
-                    self.errors.append("stop biti 0")
-                self.received.append(byte)
-                self.state = "ack"
-                self.pull_data = self.ack
-                self.next_t = t + h // 2
+        pc, pd = self.step(board.cycle * NS_PER_CLOCK, board.line(CLK), board.line(DATA))
+        pl = board.pull_low & ~((1 << DATA) | (1 << CLK))
+        board.pull_low = pl | (int(pd) << DATA) | (int(pc) << CLK)
 
 
 def run(device, words=(), clk=clkdiv(40), start_label=None, until=None, limit=2_000_000):
@@ -263,7 +116,7 @@ def test_send_without_ack():
 
 
 def test_inhibit_is_at_least_100us():
-    """Model inhibit suresini olcer: 100 us'den kisaysa hata yazar (126 tick = 126 us)."""
+    """Model inhibit suresini olcer: 100 us'den kisaysa hata yazar (128 tick = 128 us)."""
     dev = Ps2Device()
     run(dev, [tx_word(0xF4)], start_label="tx",
         until=lambda b, d, r: lambda: len(r.words) == 1)

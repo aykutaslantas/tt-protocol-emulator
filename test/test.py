@@ -864,3 +864,94 @@ async def test_four_protocols_concurrently_via_spi(dut):
     dut._log.info(f"aktif araliklar (clock): {spans}")
     overlap = (max(a for a, _ in spans.values()), min(b for _, b in spans.values()))
     assert overlap[0] < overlap[1], spans
+
+
+# ======================================================================
+# PS/2 host (ps2_host.haay): tam sistem. DATA ve CLK uio pinlerinde, open drain.
+# Cihaz modeli: test/common/models/ps2.py (ISS ve core testleriyle ayni). Hizli tick:
+# CLKDIV 4 (100 ns), modelin gordugu zaman 10 kat (cipte CLKDIV 40 = 1 us). Gercek
+# ayarlar core testlerinde (test/core/test_ps2.py) kosuyor.
+# ======================================================================
+from cocotb.utils import get_sim_time                                   # noqa: E402
+from models.ps2 import ACK, US, Ps2Device, decode_frame, tx_word        # noqa: E402
+
+PS2_DATA, PS2_CLK = 8, 9                               # uio[0], uio[1]
+PS2_SCALE = 10                                         # CLKDIV 4: 1 tick = 100 ns
+
+
+def ps2_pinctrl(start_addr=0):
+    return pack_pinctrl_v1(out_base=PS2_DATA, out_count=1, set_base=PS2_DATA, set_count=2,
+                           shiftdir=1, start_addr=start_addr, in_base=PS2_DATA,
+                           in_shiftdir=0)
+
+
+async def ps2_pads(dut, dev):
+    """Iki open drain hat (pull-up): cip (uio_oe = 1) ya da cihaz cekiyorsa 0. Cip bir hatti
+    1'e surerse hata. Cihaz zamani PS2_SCALE kat buyuk gorur."""
+    bd, bc = PS2_DATA - 8, PS2_CLK - 8
+    pull_clk = pull_data = False
+    while True:
+        oe, uo = int(dut.uio_oe.value), int(dut.uio_out.value)
+        for b in (bd, bc):
+            assert not ((oe >> b) & 1 and (uo >> b) & 1), f"uio[{b}] 1'e suruluyor"
+        clk = 0 if (oe >> bc) & 1 or pull_clk else 1
+        data = 0 if (oe >> bd) & 1 or pull_data else 1
+        dut.uio_in.value = (data << bd) | (clk << bc)
+        pull_clk, pull_data = dev.step(get_sim_time(unit="ns") * PS2_SCALE, clk, data)
+        await FallingEdge(dut.clk)
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_ps2_via_spi(dut):
+    """PS/2, tam sistem: host 'tx'ten baslatir ve 0xED (LED) komutunu gonderir: inhibit,
+    request to send, 10 bit, ACK word'u; program rx'e gecer, cihazin cevabi 0xFA gelir.
+    Sonra cihaz uc tus gonderir (en hizli clock, DATA kenardan 5 us sonra; biri yanlis
+    parity ile): host byte'lari ve parity hatasini gorur. Cihaz modeli kural ihlali
+    bulmaz (inhibit >= 100 us, DATA sadece CLK dusukken degisir)."""
+    dev = Ps2Device(half=30 * US, data_delay=5 * US, bad_parity={0x3C})
+    host = await start(dut)
+    cocotb.start_soon(ps2_pads(dut, dev))
+    prog = program("ps2_host.haay")
+    await configure(host, prog, {0: (pack_clkdiv(4), ps2_pinctrl(prog.labels["tx"]))})
+    await host.tx_words(0, [tx_word(0xED)])
+    rx = (await collect(host, {0: 2}))[0]
+    dev.queue += [0x1C, 0x3C, 0x5A]
+    rx += (await collect(host, {0: 3}))[0]
+    dut._log.info(f"PS/2 RX: {[hex(w) for w in rx]}")
+    assert dev.received == [0xED]
+    assert rx[0] == ACK
+    assert [decode_frame(w) for w in rx[1:]] == [(0xFA, []), (0x1C, []), (0x3C, ["parity"]),
+                                                 (0x5A, [])]
+    assert dev.errors == [], dev.errors
+
+
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_ps2_interrupt_via_spi(dut):
+    """PS/2, tam sistem: cihaz bir frame gonderirken host komut gonderir. Host SM'i
+    durdurur, PINCTRL'de start_addr = tx yazar, yeniden baslatir ve komutu yazar. Cihaz
+    frame'i birakir (inhibit), komutu alir, sonra cevabini ve kesilen byte'i gonderir."""
+    dev = Ps2Device(half=50 * US)
+    host = await start(dut)
+    cocotb.start_soon(ps2_pads(dut, dev))
+    prog = program("ps2_host.haay")
+    await configure(host, prog, {0: (pack_clkdiv(4), ps2_pinctrl())})
+    # Byte configure'dan sonra kuyruga girer: configure SPI uzerinden ~74 us surer, cihaz
+    # daha once gonderirse frame SM calismadan biter ve kesilecek frame kalmaz.
+    dev.queue.append(0x1C)
+    for _ in range(4000):                             # frame ortasi (~700 clock)
+        if dev.state == "tx" and dev.k == 2:
+            break
+        await FallingEdge(dut.clk)
+    else:
+        raise AssertionError(f"cihaz frame ortasina gelmedi: {dev.state}, k={dev.k}")
+    await host.reg_write(REG_CTRL, 0)
+    await host.reg_write(REG_PINCTRL(0), ps2_pinctrl(prog.labels["tx"]))
+    await host.reg_write(REG_CTRL, 1)
+    await host.tx_words(0, [tx_word(0xED)])
+    rx = (await collect(host, {0: 3}))[0]
+    dut._log.info(f"PS/2 RX: {[hex(w) for w in rx]}")
+    assert dev.aborted == 1
+    assert dev.received == [0xED]
+    assert rx[0] == ACK
+    assert sorted(decode_frame(w) for w in rx[1:]) == [(0x1C, []), (0xFA, [])]
+    assert dev.errors == [], dev.errors
