@@ -1,0 +1,54 @@
+; jtag.haay - JTAG master (IEEE 1149.1): 16 TCK cycles per host word, TDO captured.
+; 12 words.
+;
+; Each TCK cycle takes two bits from the host word: TDI and TMS. The SM drives them while
+; TCK is low, raises TCK (the target samples TMS and TDI on the rising edge), reads TDO
+; while TCK is high and lowers TCK (the target changes TDO on the falling edge). This is
+; the usual JTAG timing: the TDO bit read in a cycle is the bit the target shifts out in
+; that cycle.
+;
+; Configuration (PINCTRL):
+;   OUT group = TDI, TMS         (out_base = TDI, TMS = TDI + 1, out_count = 2,
+;                                 out_shiftdir = 0: LSB first)
+;   SET group = TCK              (set_base = TCK, set_count = 1)
+;   in_base   = TDO              (in_shiftdir = 0: shift right)
+;
+; Host (TX_WORDS):
+;   first word "init": 0x00000003 (TDI and TMS become outputs; the OUT group has no other
+;   way to set its directions)
+;   then one word per 16 TCK cycles: cycle i uses bit 2i (TDI) and bit 2i+1 (TMS), cycle 0
+;   in bits [1:0]. A sequence that is not a multiple of 16 cycles is padded at the end
+;   with cycles that keep the TAP where it is: TMS = 0 in Run-Test/Idle, Pause-DR or
+;   Pause-IR; TMS = 1 in Test-Logic-Reset.
+;   one RX word per host word (push is blocking: read RX while sending, as with SPI):
+;   the TDO bit of cycle i is in bit 16 + i.
+;
+; Timing at CLKDIV 1 (40 MHz): one TCK cycle is 6 clocks (TCK 6.67 MHz), high 2 clocks and
+; low 4 clocks; between words TCK stays low 3 clocks longer (JTAG allows any low time).
+; TMS and TDI change 2 clocks before the rising edge and stay 4 clocks after it.
+; The target may change TDO at most this long after the falling edge at the pad (output
+; register and input synchronizer included; tests/test_jtag.py):
+;   CLKDIV 1: 25 ns     CLKDIV 2: 150 ns     CLKDIV 8: 900 ns
+; The delay on 'out' gives TDO the time to arrive; without it CLKDIV 1 reads every bit
+; one cycle late.
+
+.define TCK_LOW  0
+.define TCK_HIGH 1
+
+; --- prologue: TCK low and an output, then TDI and TMS outputs ---
+        set pins, TCK_LOW
+        set pindirs, 1          ; TCK
+        pull block              ; init word
+        out pindirs, 2          ; TDI, TMS
+; --- 16 TCK cycles per word ---
+.wrap_target
+        pull block
+        set x, 15
+cycle:
+        out pins, 2 [1]         ; TDI, TMS (TCK low); [1]: time for TDO to arrive
+        set pins, TCK_HIGH      ; rising edge: the target samples TMS and TDI
+        in pins, 1              ; TDO (valid since the last falling edge)
+        set pins, TCK_LOW       ; falling edge: the target changes TDO
+        jmp x--, cycle
+        push block              ; TDO bits in [31:16]
+.wrap

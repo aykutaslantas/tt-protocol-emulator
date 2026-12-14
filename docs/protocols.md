@@ -39,6 +39,7 @@ in CI.
 | WS2812 | `ws2812` | **1** | `test_ws2812.py` | `test_ws2812.py`: chain, two chains concurrent, two updates | `test_lockstep.py` | `test_ws2812_via_spi` |
 | HDMI-CEC initiator | `cec` | **1** | `test_cec.py` | `test_cec.py`: directed frame, polling, broadcast with two followers | `test_lockstep.py` | `test_cec_via_spi` (fast tick) |
 | PS/2 host (device to host, host to device) | `ps2_host` | **1** | `test_ps2.py`: devices at 10 and 16.7 kHz, DATA changing 5 us after the edge, CLKDIV 40 and 400; parity error and RX overflow visible; commands with ACK and 0xFA answer; no ACK; inhibit >= 100 us; interrupted frame resent | `test_ps2.py`: receive at 16.7 kHz with worst-case DATA timing and a parity error; command with ACK and answer, inhibit measured (128 us); no ACK; interrupted frame resent | `test_lockstep.py` | `test_ps2_via_spi`, `test_ps2_interrupt_via_spi` (fast tick) |
+| JTAG master (IEEE 1149.1) | `jtag` | **1** | `test_jtag.py`: IDCODE at CLKDIV 1, 2, 8; IR capture and BYPASS; USER register write/read; chain of two TAPs; ten IDCODE reads in one stream; padding in Test-Logic-Reset; TCK timing; TMS/TDI setup and hold measured; TDO output delay tolerance | `test_jtag.py`: IDCODE with TCK timing and setup/hold, USER register at CLKDIV 8, chain of two TAPs | `test_lockstep.py` | `test_jtag_chain_via_spi` (CLKDIV 1, TCK 6.67 MHz) |
 
 Lockstep (`test/lockstep/`) runs every program in `tools/programs/` against the
 ISS with random pins and host traffic, without device models. It checks that RTL and
@@ -71,6 +72,7 @@ system clock.
 | `uart_sniff` | 11 | 1 | 16 | as `uart_rx_wrap` | time stamp per byte; no pin driven |
 | `pulse_capture` | 9 | 1 | - | 25 ns resolution at CLKDIV 1 | time stamp per edge; the host must read faster than edges arrive (4-word RX FIFO) |
 | `ps2_host` | 23 | 2 | - | device clock 10-16.7 kHz, CLKDIV 40 (1 us tick) | open drain; entry points `rx` and `tx`; the host checks start, stop and parity; after a command one word: 0x7FFFFFFF ACK, 0xFFFFFFFF no ACK |
+| `jtag` | 12 | 4 | 6 | TCK 6.67 MHz at CLKDIV 1 (tested in ISS, core and system simulation) | 16 TCK cycles per host word, TDO bits in the RX word; the target must change TDO within 25 ns of the falling edge at CLKDIV 1 (150 ns at CLKDIV 2, 900 ns at CLKDIV 8) |
 
 Programs that fit together in the 64 words, one per SM:
 
@@ -119,7 +121,7 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 | Protocol | Target tier | Analysis |
 |----------|-------------|----------|
 | **PS/2** (device to host, host to device) | 1 | Done: `ps2_host.haay` (23 words), see section 2. Receive is 6 words; sending pulls CLK low for 128 us (inhibit), then DATA (request to send), both open drain through `pindirs` |
-| **JTAG** | 2 | Like `spi_master` with a TMS output: TCK, TMS, TDI out, TDO in (4 pins). TMS and TDI come from the host word. Estimate 15-20 words, TCK up to 6.67 MHz |
+| **JTAG** | 1 | Done: `jtag.haay` (12 words), see section 2. TDI and TMS come from the host word (2 bits per TCK cycle), TCK from `set`, TDO goes into the RX word. The host builds the TMS/TDI sequence (`JtagSeq`, `pack_words` in `test/common/models/jtag.py`) |
 | **SWD** | 3 | SWDCLK out, SWDIO bidirectional with a turnaround cycle; direction through `pindirs` as in `i2c_master`. The host builds the request and checks ACK and parity |
 | **USB low speed, TX** | 3 | 1.5 Mbit/s = 26.67 clocks per bit (fractional CLKDIV). Bit stuffing needs a run counter that the SM does not have next to its bit counter (one `x` register), so the host encodes NRZI and stuffing and sends D+/D- pairs; the SM runs `out pins, 2`. Open question: whether the SPI host link sustains 3 Mbit/s of pin data |
 | **USB low speed, RX / enumeration** | X | A device must answer a host packet within a few bit times (USB 2.0, 7.1.18). Decoding, checking and answering through the SPI host cannot meet that |
@@ -143,7 +145,7 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
    programs; pulse measurement and time-stamped sniffer; system tests for 1-Wire, WS2812,
    CEC, `pulse_capture` and `uart_sniff` (tier 1); concurrent system test (UART TX + RX + SPI +
    I2C).
-2. JTAG (PS/2 done: tier 1).
+2. Done: PS/2 and JTAG (tier 1).
 3. Formal checks with SymbiYosys (FIFO, CS hold, side-set at issue).
 4. FPGA run of the required protocols against real devices.
 5. Analysis for SWD, USB low-speed TX and CAN; programs where the analysis shows they fit.
