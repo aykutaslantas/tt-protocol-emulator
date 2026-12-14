@@ -955,3 +955,53 @@ async def test_ps2_interrupt_via_spi(dut):
     assert rx[0] == ACK
     assert sorted(decode_frame(w) for w in rx[1:]) == [(0x1C, []), (0xFA, [])]
     assert dev.errors == [], dev.errors
+
+
+# ======================================================================
+# JTAG master (jtag.haay): tam sistem. TDI, TMS, TCK uo_out[0..2]'de, TDO uio[0]'da.
+# TAP modeli: test/common/models/jtag.py (ISS ve core testleriyle ayni). CLKDIV 1:
+# TCK 6.67 MHz, gercek hiz (hizli tick gerekmiyor).
+# ======================================================================
+from models.jtag import (USER as JTAG_USER, JtagChain, JtagSeq, JtagTap,  # noqa: E402
+                         bits_value, pack_words, tdo_bits)
+
+JTAG_TDI, JTAG_TMS, JTAG_TCK, JTAG_TDO = 0, 1, 2, 8   # uo_out[0..2], uio[0]
+
+
+async def jtag_pads(dut, target):
+    """Her clock: uo_out'taki TDI/TMS/TCK hedefe, hedefin TDO'su uio_in[0]'a."""
+    while True:
+        uo = int(dut.uo_out.value)
+        tdo = target.step(get_sim_time(unit="ns"), (uo >> JTAG_TCK) & 1,
+                          (uo >> JTAG_TMS) & 1, (uo >> JTAG_TDI) & 1)
+        dut.uio_in.value = tdo << (JTAG_TDO - 8)
+        await FallingEdge(dut.clk)
+
+
+@cocotb.test()
+async def test_jtag_chain_via_spi(dut):
+    """JTAG, tam sistem, CLKDIV 1 (TCK 6.67 MHz): iki TAP zincirde. Reset sonrasi iki
+    IDCODE; sonra ilk TAP BYPASS, ikincisinin USER register'i yazilir ve geri okunur. Host
+    her 16 TCK cycle'i icin bir word gonderir ve bir word okur (transact: push blocking).
+    TAP'ler TDO'yu dusen kenardan 10 ns sonra degistirir; setup/hold ihlali yok."""
+    id0, id1 = 0x1BEEF0DD, 0x0A5C3001
+    t0, t1 = JtagTap(id0, ir_len=4), JtagTap(id1, ir_len=5, user_len=8)
+    seq = JtagSeq().reset()
+    ids = seq.shift_dr(0, 64)
+    seq.shift_ir((t0.bypass() << 5) | JTAG_USER, 9)
+    seq.shift_dr(0x5A, 9)
+    rd = seq.shift_dr(0, 9)
+    words = pack_words(seq.cycles)
+    host = await start(dut)
+    cocotb.start_soon(jtag_pads(dut, JtagChain([t0, t1])))
+    pinctrl = pack_pinctrl_v1(out_base=JTAG_TDI, out_count=2, set_base=JTAG_TCK, set_count=1,
+                              shiftdir=0, in_base=JTAG_TDO, in_shiftdir=0)
+    await configure(host, program("jtag.haay"), {0: (pack_clkdiv(1), pinctrl)})
+    rx = await transact(host, 0, [0b11] + words, len(words))        # 0b11: init word
+    tdo = tdo_bits(rx)
+    v = bits_value(tdo, ids)
+    dut._log.info(f"IDCODE {v >> 32:#010x} {v & 0xFFFFFFFF:#010x}, USER {t1.user:#04x}")
+    assert (v & 0xFFFFFFFF, v >> 32) == (id1, id0)
+    assert bits_value(tdo, rd) & 0xFF == 0x5A
+    assert t0.ir == t0.bypass() and t1.ir == JTAG_USER
+    assert t0.errors == [] and t1.errors == [], (t0.errors, t1.errors)
