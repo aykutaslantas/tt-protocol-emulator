@@ -1,0 +1,24 @@
+# fifo.sby - SymbiYosys: sby -f fifo.sby
+#   prove: assert'ler HICBIR derinlikte bozulmuyor (abc pdr: inductive invariant'i kendisi bulur)
+#   cover: cover hedeflerinin her biri gercekten olusabiliyor mu (trace uretir)
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 16
+
+[engines]
+prove: abc pdr
+cover: smtbmc yices
+
+[script]
+read -formal fifo.v
+read -formal fifo_props.sv
+prep -top fifo_props
+
+[files]
+../../src/fifo.v
+fifo_props.sv

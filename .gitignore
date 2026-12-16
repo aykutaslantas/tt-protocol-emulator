@@ -16,3 +16,10 @@ test/results.xml
 test/gate_level_netlist.v
 tt/
 log.txt
+formal/**/*_prove/
+formal/**/*_cover/
+formal/**/*_bmc/
+formal/fifo/fifo/
+formal/spi/spi_host/
+formal/spi/spi_slave/
+formal/sm/sm/
