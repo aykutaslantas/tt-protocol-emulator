@@ -1005,3 +1005,68 @@ async def test_jtag_chain_via_spi(dut):
     assert bits_value(tdo, rd) & 0xFF == 0x5A
     assert t0.ir == t0.bypass() and t1.ir == JTAG_USER
     assert t0.errors == [] and t1.errors == [], (t0.errors, t1.errors)
+
+
+# ======================================================================
+# SWD host (swd.haay): tam sistem. SWCLK uo_out[0]'da, SWDIO uio[0]'da (pull-up).
+# Target modeli: test/common/models/swd.py (ISS ve core testleriyle ayni). CLKDIV 1:
+# SWCLK 5 MHz, gercek hiz.
+# ======================================================================
+from models import swd                                                    # noqa: E402
+
+SWD_CLK, SWD_IO = 0, 8                                   # uo_out[0], uio[0]
+
+
+async def swd_pads(dut, target):
+    """Her clock: uo_out[0] ve cipin surdugu SWDIO hedefe; hattin degeri uio_in[0]'a."""
+    while True:
+        oe, uo = int(dut.uio_oe.value) & 1, int(dut.uio_out.value) & 1
+        host = uo if oe else None
+        drive = target.step(get_sim_time(unit="ns"), (int(dut.uo_out.value) >> SWD_CLK) & 1,
+                            host)
+        dut.uio_in.value = host if oe else (1 if drive is None else drive)
+        await FallingEdge(dut.clk)
+
+
+@cocotb.test(timeout_time=20, timeout_unit="ms")
+async def test_swd_via_spi(dut):
+    """SWD, tam sistem, CLKDIV 1 (SWCLK 5 MHz): JTAG'den SWD'ye gecis, DPIDR, CTRL/STAT
+    yaz/oku, AP'ye yaz (bir kez WAIT) ve RDBUFF'tan geri oku. Host her komut word'u icin
+    bir RX word okur ve veri fazina ACK'e bakarak karar verir. Target SWDIO'yu yukselen
+    kenardan 75 ns sonra surer; giris senkronizeri cipte."""
+    dpidr = 0x2BA01477
+    target = swd.SwdTarget(dpidr, require_switch=True, waits=1, t_v=75)
+    host = await start(dut)
+    cocotb.start_soon(swd_pads(dut, target))
+    pinctrl = pack_pinctrl_v1(out_base=SWD_IO, out_count=1, set_base=SWD_CLK, set_count=1,
+                              shiftdir=0, in_base=SWD_IO, in_shiftdir=0)
+    await configure(host, program("swd.haay"), {0: (pack_clkdiv(1), pinctrl)})
+
+    async def send(words):
+        return await transact(host, 0, words, len(words))
+
+    async def header(apndp, rnw, addr):
+        return swd.sample((await send(swd.header(apndp, rnw, addr)))[2], 3)
+
+    async def read(apndp, addr):
+        assert await header(apndp, 1, addr) == swd.ACK_OK
+        rx = await send(swd.read_data())
+        assert swd.sample(rx[1], 1) == swd.parity(rx[0]), "read parity"
+        return rx[0]
+
+    async def write(apndp, addr, value):
+        ack = await header(apndp, 0, addr)
+        await send(swd.write_data(value) if ack == swd.ACK_OK else [swd.release(1)])
+        return ack
+
+    await send(swd.switch_to_swd())
+    got = await read(0, swd.DP_IDCODE)
+    dut._log.info(f"DPIDR {got:#010x}")
+    assert got == dpidr
+    assert await write(0, swd.DP_CTRL_STAT, 0x50000000) == swd.ACK_OK
+    assert await read(0, swd.DP_CTRL_STAT) == 0x50000000
+    assert await write(1, 0x4, 0xDEADBEEF) == swd.ACK_WAIT
+    assert await write(1, 0x4, 0xDEADBEEF) == swd.ACK_OK
+    await read(1, 0x4)
+    assert await read(0, swd.DP_RDBUFF) == 0xDEADBEEF
+    assert target.errors == [], target.errors
