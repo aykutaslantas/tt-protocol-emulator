@@ -5,8 +5,8 @@ JTAG master testleri (core seviyesinde).
 Program: tools/programs/jtag.haay (assembler ile derlenir). Karsi taraf: JTAG TAP modeli
 test/common/models/jtag.py (ayni model ISS ve system testlerinde de kullaniliyor).
 TDI, TMS, TCK uo_out[0..2]'de (surulmuyorsa 0), TDO uio[0]'da. Clock 40 MHz.
-Core'da giris senkronizeri yok (project.v'de); TDO gecikme toleransi system testinde ve
-ISS'te olculuyor.
+Core'da giris senkronizeri yok (project.v'de): pad modeli TDO'yu 2 clock geciktirerek verir,
+boylece program cipteki gibi okur. TDO gecikme toleransi ISS'te olculuyor.
 """
 
 import os
@@ -42,6 +42,7 @@ async def pads(dut, target, edges):
     """Her clock: uo pinleri (surulmuyorsa 0) hedefe, hedefin TDO'su pins_in'e. TCK
     kenarlari (clock sayisi, seviye) edges'e."""
     clock, prev = 0, 0
+    sync = [0, 0]                       # project.v'deki 2 FF giris senkronizeri
     while True:
         await FallingEdge(dut.clk)
         clock += 1
@@ -51,7 +52,8 @@ async def pads(dut, target, edges):
             edges.append((clock, lvl[TCK]))
             prev = lvl[TCK]
         tdo = target.step(get_sim_time(unit="ns"), lvl[TCK], lvl[TMS], lvl[TDI])
-        dut.pins_in.value = tdo << TDO
+        sync.append(tdo)
+        dut.pins_in.value = sync.pop(0) << TDO
 
 
 async def run(dut, target, seq, div=1):
