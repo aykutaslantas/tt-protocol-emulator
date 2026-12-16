@@ -1,0 +1,32 @@
+# protoemu.eqy.in - template; formal/eqy/run_eqy.sh fills @SRC@, @NETLIST@, @LIB@.
+# Equivalence of the RTL that produced a GDS (tt_submission/src) and its post-route
+# netlist. Cell functions come from Liberty (the PDK Verilog models use UDPs, which
+# Yosys cannot read). Fill, decap and antenna cells have no function; buffers and
+# hold buffers reduce to wires.
+# Gold gets "fsm": synthesis recoded the 4-bit binary host_ctrl state as one-hot
+# (u_host.state[0..11] in the netlist), so the gold side is recoded the same way for
+# the flops to match. This step trusts Yosys's FSM recoding.
+
+[gold]
+read_verilog -sv @SRC@/project.v @SRC@/spi_slave.v @SRC@/host_ctrl.v @SRC@/core.v @SRC@/sm.v @SRC@/fifo.v @SRC@/imem.v
+prep -flatten -top tt_um_aykutaslantas_protoemu
+fsm
+opt_clean
+memory_map
+opt_clean
+splitnets
+
+[gate]
+read_liberty -ignore_miss_func @LIB@
+read_verilog @NETLIST@
+prep -flatten -top tt_um_aykutaslantas_protoemu
+opt_clean
+
+[strategy sat]
+use sat
+depth 5
+
+[strategy sby]
+use sby
+depth 4
+engine smtbmc yices
