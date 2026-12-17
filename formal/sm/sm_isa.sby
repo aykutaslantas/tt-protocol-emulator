@@ -1,0 +1,27 @@
+# sm_isa.sby - SymbiYosys: sby -f sm_isa.sby
+#   prove: her instruction isa.md Bolum 5'e gore (k-induction; tek adimlik kurallar)
+#   cover: JMP/wrap onceligi, stall turleri, noblock durumlari, OUT 32, in cnt, NOP, delay
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 8
+
+[engines]
+smtbmc yices
+
+[script]
+read -formal sm.v
+hierarchy -top sm
+proc
+expose sm/issue sm/exec sm/tick sm/instr_q sm/pindirs sm/x sm/osr sm/isr sm/delay_cnt
+read -formal sm_isa_props.sv
+prep -top sm_isa_props
+
+[files]
+../../src/sm.v
+sm_isa_props.sv
