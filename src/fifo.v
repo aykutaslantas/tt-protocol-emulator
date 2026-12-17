@@ -1,6 +1,6 @@
 /*
- * fifo.v - Senkron FIFO, first-word fall-through (FWFT)
- * pop_data, FIFO bos degilken her zaman siradaki word'u gosterir.
+ * fifo.v - Synchronous FIFO, first-word fall-through (FWFT)
+ * pop_data always shows the next word when the FIFO is not empty.
  * SPDX-License-Identifier: Apache-2.0
  */
 
@@ -8,45 +8,45 @@
 
 module fifo #(
     parameter integer WIDTH = 32,
-    parameter integer DEPTH = 4       // 2'nin kuvveti, en az 2
+    parameter integer DEPTH = 4       // power of 2, at least 2
 ) (
     input  wire             clk,
     input  wire             rst_n,
 
-    // Yazma tarafi
+    // Write side
     input  wire             push,
     input  wire [WIDTH-1:0] push_data,
     output wire             full,
 
-    // Okuma tarafi
+    // Read side
     input  wire             pop,
     output wire [WIDTH-1:0] pop_data,
     output wire             empty,
 
-    // Durum
-    output reg              overflow,        // sticky: dolu FIFO'ya yazildi
+    // Status
+    output reg              overflow,        // sticky: a write hit a full FIFO
     input  wire             clear_overflow
 );
 
   localparam integer AW = $clog2(DEPTH);
 
-  reg [WIDTH-1:0] mem [0:DEPTH-1];   // veri: reset yok
+  reg [WIDTH-1:0] mem [0:DEPTH-1];   // data: no reset
   reg [AW-1:0]    wr_ptr;
   reg [AW-1:0]    rd_ptr;
-  reg [AW:0]      count;             // 0..DEPTH (1 bit fazla)
-  /* verilator lint_off WIDTHTRUNC */  // DEPTH, AW+1 bite sigar (tanim geregi)
-  localparam [AW:0] DEPTH_C = DEPTH; // count ile ayni genislikte (Verilator WIDTHEXPAND)
+  reg [AW:0]      count;             // 0..DEPTH (1 extra bit)
+  /* verilator lint_off WIDTHTRUNC */  // DEPTH fits in AW+1 bits (by definition)
+  localparam [AW:0] DEPTH_C = DEPTH; // same width as count (Verilator WIDTHEXPAND)
   /* verilator lint_on WIDTHTRUNC */
 
   assign empty    = (count == 0);
   assign full     = (count == DEPTH_C);
-  assign pop_data = mem[rd_ptr];     // FWFT: siradaki word hep cikista
+  assign pop_data = mem[rd_ptr];     // FWFT: next word is always at the output
 
-  wire do_push = push && !full;      // doluyken yazma reddedilir
-  wire do_pop  = pop  && !empty;     // bosken okuma yok sayilir
+  wire do_push = push && !full;      // write is rejected when full
+  wire do_pop  = pop  && !empty;     // read is ignored when empty
 
   // ---------------------------------------------------------------
-  // Veri yolu: reset'siz (bos kutulardaki veri hic kullanilmaz)
+  // Data path: no reset (data in empty slots is never used)
   // ---------------------------------------------------------------
   always @(posedge clk) begin
     if (do_push)
@@ -54,7 +54,7 @@ module fifo #(
   end
 
   // ---------------------------------------------------------------
-  // Kontrol: isaretciler, sayac, overflow
+  // Control: pointers, counter, overflow
   // ---------------------------------------------------------------
   always @(posedge clk) begin
     if (!rst_n) begin
@@ -63,17 +63,17 @@ module fifo #(
       count    <= 0;
       overflow <= 1'b0;
     end else begin
-      if (do_push) wr_ptr <= wr_ptr + 1'b1;   // DEPTH 2'nin kuvveti: kendiliginden 0'a doner
+      if (do_push) wr_ptr <= wr_ptr + 1'b1;   // DEPTH is a power of 2: wraps to 0 by itself
       if (do_pop)  rd_ptr <= rd_ptr + 1'b1;
 
       case ({do_push, do_pop})
-        2'b10:   count <= count + 1'b1;       // sadece yazma
-        2'b01:   count <= count - 1'b1;       // sadece okuma
-        default: ;                            // ikisi birden ya da hicbiri
+        2'b10:   count <= count + 1'b1;       // write only
+        2'b01:   count <= count - 1'b1;       // read only
+        default: ;                            // both at once or neither
       endcase
 
       if (push && full)
-        overflow <= 1'b1;                     // set, clear'dan oncelikli
+        overflow <= 1'b1;                     // set has priority over clear
       else if (clear_overflow)
         overflow <= 1'b0;
     end

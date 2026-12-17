@@ -2,17 +2,17 @@
  * Copyright (c) 2026 Aykut Ismet Aslantas, Hayrunisa Iclek
  * SPDX-License-Identifier: Apache-2.0
  *
- * Protocol Emulator: 4 programlanabilir state machine (PIO benzeri), SPI ile yonetilir.
+ * Protocol Emulator: 4 programmable state machines (PIO-like), managed over SPI.
  *
- *   RP2350 --SPI--> spi_slave --byte--> host_ctrl <--> core (4 SM + imem + TX/RX FIFO) <--> pinler
+ *   RP2350 --SPI--> spi_slave --byte--> host_ctrl <--> core (4 SM + imem + TX/RX FIFO) <--> pins
  *
- * Pinler:
+ * Pins:
  *   ui_in[4]  SPI CS_n      ui_in[5]  SPI SCK      ui_in[6]  SPI MOSI
- *   uo_out[7] SPI MISO      uo_out[6:0] SM pin 0..6 (cikis)
- *   uio[7:0]  SM pin 8..15  (cikis + giris; yon: uio_oe = pins_driven, reset sirasinda hepsi input)
- *   SM pin 7 cikisi fiziksel pine bagli degil (uo_out[7] MISO'ya ayrildi).
+ *   uo_out[7] SPI MISO      uo_out[6:0] SM pin 0..6 (output)
+ *   uio[7:0]  SM pin 8..15  (output + input; direction: uio_oe = pins_driven, all inputs during reset)
+ *   The SM pin 7 output is not connected to a physical pin (uo_out[7] is used for MISO).
  *
- * SM girisleri (pins_in, 2-FF senkronize, 2 cycle gecikme):
+ * SM inputs (pins_in, 2-FF synchronized, 2 cycles latency):
  *   [3:0] = ui_in[3:0], [7] = ui_in[7], [6:4] = 0, [15:8] = uio_in
  */
 
@@ -32,21 +32,21 @@ module tt_um_aykutaslantas_protoemu (
   localparam integer NSM = 4;
 
   // ---------------------------------------------------------------
-  // Reset synchronizer: rst_n RP2350'den asenkron gelir.
-  // Birakma (0->1) clock'a hizalanir, butun moduller ayni cycle'da uyanir.
+  // Reset synchronizer: rst_n comes asynchronously from the RP2350.
+  // Release (0->1) is aligned to the clock, all modules wake up in the same cycle.
   // ---------------------------------------------------------------
   reg rst_ff1, rst_ff2;
   always @(posedge clk) begin
-    rst_ff1 <= rst_n;     // 1. kademe: metastable olabilir
-    rst_ff2 <= rst_ff1;   // 2. kademe: toparlanma icin tam bir cycle
+    rst_ff1 <= rst_n;     // stage 1: may be metastable
+    rst_ff2 <= rst_ff1;   // stage 2: a full cycle to settle
   end
   wire rst_n_s = rst_ff2;
 
   // ---------------------------------------------------------------
-  // Input synchronizer: SM'lerin okudugu pinler de asenkron.
-  // Cipin girisinde BIR KEZ senkronize edilir, butun SM'ler ayni pins_in'i gorur.
-  // SPI pinleri (ui_in[6:4]) burada yok: spi_slave'in kendi synchronizer'i var.
-  // Reset'siz: deger 2 cycle'da kendiliginden oturur.
+  // Input synchronizer: the pins read by the SMs are also asynchronous.
+  // Synchronized ONCE at the chip input, all SMs see the same pins_in.
+  // SPI pins (ui_in[6:4]) are not here: spi_slave has its own synchronizer.
+  // No reset: the value settles by itself in 2 cycles.
   // ---------------------------------------------------------------
   wire [15:0] pins_raw = {uio_in, ui_in[7], 3'b000, ui_in[3:0]};
   reg  [15:0] pins_ff1, pins_ff2;
@@ -57,7 +57,7 @@ module tt_um_aykutaslantas_protoemu (
   wire [15:0] pins_in = pins_ff2;
 
   // ---------------------------------------------------------------
-  // Baglanti kablolari
+  // Interconnect wires
   // ---------------------------------------------------------------
   // spi_slave <-> host_ctrl
   wire             frame_start;
@@ -88,12 +88,12 @@ module tt_um_aykutaslantas_protoemu (
   wire [NSM*32-1:0] cfg_pinctrl;
   wire [NSM*32-1:0] cfg_execctrl;
 
-  // core -> pinler
+  // core -> pins
   wire [15:0]      pins_out;
   wire [15:0]      pins_driven;
 
   // ---------------------------------------------------------------
-  // Moduller
+  // Modules
   // ---------------------------------------------------------------
   spi_slave u_spi (
       .clk         (clk),
@@ -169,16 +169,16 @@ module tt_um_aykutaslantas_protoemu (
   );
 
   // ---------------------------------------------------------------
-  // Pinler
+  // Pins
   // ---------------------------------------------------------------
   assign uo_out  = {miso, pins_out[6:0]};
   assign uio_out = pins_out[15:8];
 
-  // Ham rst_n ile kombinasyonel kapatma: reset geldigi anda (clock beklemeden)
-  // butun uio pinleri high-Z olur. Kartta ayni pinleri RP2350 de surebilir.
+  // Combinational disable with raw rst_n: as soon as reset arrives (without waiting for the clock)
+  // all uio pins become high-Z. On the board the RP2350 may also drive the same pins.
   assign uio_oe  = rst_n ? pins_driven[15:8] : 8'h00;
 
-  // Kullanilmayan sinyaller
+  // Unused signals
   wire _unused = &{ena, frame_start, pins_out[7], pins_driven[7:0], 1'b0};
 
 endmodule

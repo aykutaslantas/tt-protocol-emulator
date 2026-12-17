@@ -1,6 +1,6 @@
 # sm_isa.sby - SymbiYosys: sby -f sm_isa.sby
-#   prove: her instruction isa.md Bolum 5'e gore (k-induction; tek adimlik kurallar)
-#   cover: JMP/wrap onceligi, stall turleri, noblock durumlari, OUT 32, in cnt, NOP, delay
+#   prove: every instruction follows isa.md Section 5 (k-induction; single-step rules)
+#   cover: JMP/wrap priority, stall kinds, noblock cases, OUT 32, in cnt, NOP, delay
 [tasks]
 prove
 cover

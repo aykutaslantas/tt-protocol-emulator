@@ -1,6 +1,6 @@
 # spi_slave.sby - SymbiYosys: sby -f spi_slave.sby
-#   prove: host isa.md 3.7 kurallarina uydukca, her byte dogru ve kayipsiz teslim edilir
-#   cover: byte teslimi, CS-hold yarisi, ikinci frame
+#   prove: as long as the host follows isa.md 3.7, every byte is delivered correctly and without loss
+#   cover: byte delivery, CS-hold case, second frame
 [tasks]
 prove
 cover

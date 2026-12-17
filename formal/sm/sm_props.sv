@@ -1,20 +1,20 @@
-// sm_props.sv - sm.v side-set ve pin yazma kurallari icin formal property'ler (SymbiYosys)
-// Program, config ve en serbest: solver her clock'ta istedigi instruction'i (imem cikisi)
-// ve config'i verebilir. issue, exec, instr_q, pindirs ic sinyallerdir: sm.sby'deki
-// "expose" komutu formal kopyada onlari port yapar (src/sm.v degismez).
-// Kurallar (isa.md side-set tablosu, sm.v baslik yorumu):
-//   1. issue + side-set: bir sonraki clock'ta side pinleri (ya da pindirs) beklenen
-//      degerde; stall olsa da, ayni instruction SET/OUT ile ayni pine yazsa da
-//   2. issue yoksa pins ve pindirs degismez
-//   3. stall'da (issue, exec yok) side pinleri disinda hicbir sey degismez
-//   4. release_on_disable && !en: hicbir pin surulmez
-// Beklenen side-set degeri sm.v'den bagimsiz cozulur. Reset sadece ilk clock'ta.
+// sm_props.sv - formal properties for the side-set and pin write rules of sm.v (SymbiYosys)
+// Program, config and en are free: on every clock the solver can give any instruction (imem output)
+// and config. issue, exec, instr_q, pindirs are internal signals: the "expose" command
+// in sm.sby makes them ports in the formal copy (src/sm.v is not changed).
+// Rules (isa.md side-set table, sm.v header comment):
+//   1. issue + side-set: on the next clock the side pins (or pindirs) have the expected
+//      value; even with a stall, even if the same instruction writes the same pin via SET/OUT
+//   2. no issue: pins and pindirs do not change
+//   3. during a stall (issue, no exec) nothing except the side pins changes
+//   4. release_on_disable && !en: no pin is driven
+// The expected side-set value is derived independently of sm.v. Reset only on the first clock.
 `default_nettype none
 
 module sm_props (
     input wire        clk,
     input wire        en,
-    // config (serbest)
+    // config (free)
     input wire [15:0] clkdiv_int,
     input wire [7:0]  clkdiv_frac,
     input wire [3:0]  out_base,
@@ -35,7 +35,7 @@ module sm_props (
     input wire        side_opt,
     input wire        release_on_disable,
     input wire [23:0] cycle_cnt,
-    // program ve cevre (serbest)
+    // program and environment (free)
     input wire [15:0] instr,
     input wire [31:0] tx_data,
     input wire        tx_empty,
@@ -43,17 +43,17 @@ module sm_props (
     input wire [15:0] pins_in
 );
 
-  // ---------------- reset: sadece ilk clock ----------------
+  // ---------------- reset: first clock only ----------------
   reg f_past_valid = 1'b0;
   always @(posedge clk) f_past_valid <= 1'b1;
   wire rst_n = f_past_valid;
 
-  // ---------------- tasarim ----------------
+  // ---------------- design ----------------
   wire [5:0]  pc_o, imem_addr;
   wire        tx_pop, rx_push;
   wire [31:0] rx_data;
   wire [15:0] pins_out, pins_mask, pins_oe;
-  wire        issue, exec;            // expose ile acilan ic sinyaller
+  wire        issue, exec;            // internal signals opened with expose
   wire [15:0] instr_q, pindirs;
 
   sm dut (
@@ -74,13 +74,13 @@ module sm_props (
       .issue(issue), .exec(exec), .instr_q(instr_q), .pindirs(pindirs)
   );
 
-  // ---------------- beklenen side-set: isa.md tablosundan, sm.v'den bagimsiz ----------------
+  // ---------------- expected side-set: from the isa.md table, independent of sm.v ----------------
   //   side_count side_opt | [11] [10] [9]
   //       1        0      |  s0
   //       2        0      |  s1   s0
   //       1        1      |  en   s0
   //       2        1      |  en   s1   s0
-  //   side_count 0 ve 3: side-set yok
+  //   side_count 0 and 3: no side-set
   wire [1:0] n_side = (side_count == 2'd1 || side_count == 2'd2) ? side_count : 2'd0;
   wire [3:0] fld    = instr_q[11:8];
   wire       e_req  = (n_side != 2'd0) && (!side_opt || fld[3]);
@@ -98,24 +98,24 @@ module sm_props (
     endcase
   end
 
-  // s0 -> side_base, s1 -> side_base+1; 15'in ustu gruba girmez (sarma yok)
+  // s0 -> side_base, s1 -> side_base+1; pins above 15 are not in the group (no wrap-around)
   wire [15:0] e_m0   = 16'd1 << side_base;
   wire [15:0] e_m1   = (n_side == 2'd2 && side_base != 4'd15) ? (16'd1 << (side_base + 4'd1))
                                                               : 16'd0;
   wire [15:0] e_mask = e_m0 | e_m1;
   wire [15:0] e_val  = (e_s0 ? e_m0 : 16'd0) | (e_s1 ? e_m1 : 16'd0);
 
-  // ---------------- bu clock'ta olani kaydet, sonrakinde kontrol et ----------------
-  reg        p_side   = 1'b0;     // issue + side-set oldu
+  // ---------------- record what happens on this clock, check on the next ----------------
+  reg        p_side   = 1'b0;     // issue + side-set happened
   reg        p_pindir = 1'b0;
   reg [15:0] p_mask   = 16'd0;
   reg [15:0] p_val    = 16'd0;
-  reg        p_quiet  = 1'b0;     // issue yok
-  reg        p_stall  = 1'b0;     // issue var, exec yok
+  reg        p_quiet  = 1'b0;     // no issue
+  reg        p_stall  = 1'b0;     // issue, no exec
   reg [15:0] p_pins   = 16'd0;
   reg [15:0] p_dirs   = 16'd0;
-  reg [15:0] p_pmask  = 16'd0;    // stall'da pins'te degisebilecek bitler
-  reg [15:0] p_dmask  = 16'd0;    // stall'da pindirs'te degisebilecek bitler
+  reg [15:0] p_pmask  = 16'd0;    // bits of pins that can change during a stall
+  reg [15:0] p_dmask  = 16'd0;    // bits of pindirs that can change during a stall
 
   always @(posedge clk) begin
     p_side   <= rst_n && issue && e_req;
@@ -130,21 +130,21 @@ module sm_props (
     p_dmask  <= (e_req &&  side_pindir) ? e_mask : 16'd0;
   end
 
-  // ---------------- property'ler ----------------
+  // ---------------- properties ----------------
   always @(*) begin
     if (f_past_valid) begin
-      // 1. side-set issue'da uygulanir, stall'dan bagimsiz, SET/OUT'a karsi kazanir
+      // 1. side-set is applied at issue, independent of stall, wins against SET/OUT
       if (p_side)
         assert (((p_pindir ? pindirs : pins_out) & p_mask) == (p_val & p_mask));
-      // 2. issue yoksa hicbir pin degismez
+      // 2. no issue: no pin changes
       if (p_quiet)
         assert (pins_out == p_pins && pindirs == p_dirs);
-      // 3. stall: sadece side-set pinleri degisebilir
+      // 3. stall: only the side-set pins can change
       if (p_stall)
         assert (((pins_out ^ p_pins) & ~p_pmask) == 16'd0 &&
                 ((pindirs  ^ p_dirs) & ~p_dmask) == 16'd0);
     end
-    // 4. release_on_disable: kapali SM hicbir pini surmez
+    // 4. release_on_disable: a disabled SM drives no pin
     if (release_on_disable && !en)
       assert (pins_oe == 16'd0);
   end
@@ -152,12 +152,12 @@ module sm_props (
   // ---------------- cover ----------------
   always @(*) begin
     if (f_past_valid) begin
-      cover (issue && e_req && !exec);                                  // side-set stall'da
+      cover (issue && e_req && !exec);                                  // side-set during stall
       cover (issue && e_req && !exec && side_pindir &&
              instr_q[15:12] == 4'h1);                                   // open drain: wait ... side
       cover (issue && exec && e_req && !side_pindir &&
              instr_q[15:12] == 4'h7 && instr_q[7:5] == 3'b000 &&
-             set_count != 3'd0 && set_base == side_base);               // SET ile ayni pin
+             set_count != 3'd0 && set_base == side_base);               // same pin as SET
     end
   end
 

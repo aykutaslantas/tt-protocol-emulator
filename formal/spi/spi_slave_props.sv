@@ -1,32 +1,32 @@
-// spi_slave_props.sv - spi_slave.v icin formal property'ler (SymbiYosys)
-// Pad'ler (*_p) host'un surdugu pinler: isa.md 3.7'deki host kurallari assume edilir.
-// *_d: cipin synchronizer'inin yakaladigi deger. Her pad degisikligi ya o clock'ta ya da
-// bir clock gec yakalanir (metastability her iki yone cozulebilir), her sinyal icin bagimsiz.
-// Pad seviyesindeki bir referans model her tamamlanan byte'i toplar; assert'ler:
-//   - her rx_valid, modelin tamamladigi bir byte'a karsilik gelir ve degeri dogrudur
-//   - tamamlanan her byte en gec 4 clock icinde rx_valid ile teslim edilir (kayip yok)
-// Reset sadece ilk clock'ta (power-on). src/ degismez.
+// spi_slave_props.sv - formal properties for spi_slave.v (SymbiYosys)
+// Pads (*_p) are the pins driven by the host: the host rules in isa.md 3.7 are assumed.
+// *_d: the value captured by the chip's synchronizer. Every pad change is captured either in that clock or
+// one clock late (metastability can resolve either way), independently for each signal.
+// A pad-level reference model collects every completed byte; the asserts:
+//   - every rx_valid matches a byte completed by the model and its value is correct
+//   - every completed byte is delivered with rx_valid within 4 clocks (no loss)
+// Reset only on the first clock (power-on). src/ is not changed.
 `default_nettype none
 
 module spi_slave_props (
     input wire       clk,
-    // pad'ler (host)
+    // pads (host)
     input wire       sck_p,
     input wire       cs_n_p,
     input wire       mosi_p,
-    // synchronizer'in gordugu
+    // seen by the synchronizer
     input wire       sck_d,
     input wire       cs_n_d,
     input wire       mosi_d,
     input wire [7:0] tx_byte
 );
 
-  // ---------------- reset: sadece ilk clock ----------------
+  // ---------------- reset: first clock only ----------------
   reg f_past_valid = 1'b0;
   always @(posedge clk) f_past_valid <= 1'b1;
   wire rst_n = f_past_valid;
 
-  // ---------------- tasarim ----------------
+  // ---------------- design ----------------
   wire       miso, frame_start, frame_active, rx_valid;
   wire [7:0] rx_byte;
 
@@ -37,13 +37,13 @@ module spi_slave_props (
       .rx_byte(rx_byte), .rx_valid(rx_valid), .tx_byte(tx_byte)
   );
 
-  // ---------------- pad gecmisi ----------------
-  reg       sck_q   = 1'b0;     // bir onceki clock'taki pad degerleri
+  // ---------------- pad history ----------------
+  reg       sck_q   = 1'b0;     // pad values on the previous clock
   reg       cs_q    = 1'b1;
   reg       mosi_q  = 1'b0;
-  reg [1:0] sck_run = 2'd0;     // sck_q kac clock'tir ayni (2'de doyar)
-  reg [1:0] cs_lo   = 2'd0;     // CS_n kac clock'tir low (2'de doyar)
-  reg [1:0] cs_hi   = 2'd0;     // CS_n kac clock'tir high (2'de doyar)
+  reg [1:0] sck_run = 2'd0;     // for how many clocks sck_q has been the same (saturates at 2)
+  reg [1:0] cs_lo   = 2'd0;     // for how many clocks CS_n has been low (saturates at 2)
+  reg [1:0] cs_hi   = 2'd0;     // for how many clocks CS_n has been high (saturates at 2)
 
   always @(posedge clk) begin
     sck_q   <= sck_p;
@@ -56,35 +56,35 @@ module spi_slave_props (
 
   wire sck_rise_p = sck_p && !sck_q;
 
-  // ---------------- host kurallari (isa.md 3.7) ----------------
+  // ---------------- host rules (isa.md 3.7) ----------------
   always @(*) begin
-    if (sck_p != sck_q)   assume (sck_run == 2'd2);   // SCK high ve low >= 2 clock
-    if (cs_n_p)           assume (!sck_p);            // CS_n high iken SCK low (mode 0 bosta)
-    if (sck_rise_p)       assume (cs_lo == 2'd2);     // CS_n dususunden ilk SCK'ya >= 2 clock
-    if (!cs_n_p && cs_q)  assume (cs_hi == 2'd2);     // frame'ler arasi CS_n high >= 2 clock
-    if (mosi_p != mosi_q) assume (!sck_p);            // MOSI sadece SCK low iken degisir
-    // Son SCK dususunden CS_n yukselisine: kural YOK (CS, SCK'nin dustugu clock'ta kalkabilir)
+    if (sck_p != sck_q)   assume (sck_run == 2'd2);   // SCK high and low >= 2 clocks
+    if (cs_n_p)           assume (!sck_p);            // SCK low while CS_n is high (mode 0 idle)
+    if (sck_rise_p)       assume (cs_lo == 2'd2);     // >= 2 clocks from CS_n fall to the first SCK
+    if (!cs_n_p && cs_q)  assume (cs_hi == 2'd2);     // CS_n high >= 2 clocks between frames
+    if (mosi_p != mosi_q) assume (!sck_p);            // MOSI changes only while SCK is low
+    // From the last SCK fall to the CS_n rise: NO rule (CS can rise in the clock where SCK falls)
   end
 
-  // ---------------- synchronizer: zamaninda ya da bir clock gec ----------------
+  // ---------------- synchronizer: on time or one clock late ----------------
   always @(*) begin
     assume (sck_d  == sck_p  || sck_d  == sck_q);
     assume (cs_n_d == cs_n_p || cs_n_d == cs_q);
     assume (mosi_d == mosi_p || mosi_d == mosi_q);
   end
 
-  // ---------------- referans model: pad seviyesinde byte toplama ----------------
-  reg [2:0] m_cnt   = 3'd0;     // frame icinde kacinci bit
-  reg [6:0] m_shift = 7'd0;     // son 7 bit
-  reg [7:0] m_byte  = 8'd0;     // son tamamlanan byte
-  reg       pending = 1'b0;     // tamamlandi, henuz rx_valid ile teslim edilmedi
-  reg [2:0] age     = 3'd0;     // pending kac clock'tir bekliyor
+  // ---------------- reference model: byte collection at pad level ----------------
+  reg [2:0] m_cnt   = 3'd0;     // which bit within the frame
+  reg [6:0] m_shift = 7'd0;     // last 7 bits
+  reg [7:0] m_byte  = 8'd0;     // last completed byte
+  reg       pending = 1'b0;     // completed, not yet delivered with rx_valid
+  reg [2:0] age     = 3'd0;     // for how many clocks pending has been waiting
 
   wire m_done = !cs_n_p && sck_rise_p && (m_cnt == 3'd7);
 
   always @(posedge clk) begin
     if (cs_n_p)
-      m_cnt <= 3'd0;                                  // frame bitti: yarim byte atilir
+      m_cnt <= 3'd0;                                  // frame ended: a half byte is discarded
     else if (sck_rise_p) begin
       m_cnt   <= m_cnt + 3'd1;
       m_shift <= {m_shift[5:0], mosi_p};
@@ -100,12 +100,12 @@ module spi_slave_props (
       age <= age + 3'd1;
   end
 
-  // ---------------- property'ler ----------------
+  // ---------------- properties ----------------
   always @(*) begin
     if (f_past_valid) begin
       if (rx_valid)
-        assert (pending && rx_byte == m_byte);        // sahte rx_valid yok, deger dogru
-      assert (!(pending && age > 3'd3));              // tamamlanan byte kaybolmaz, gecikmez
+        assert (pending && rx_byte == m_byte);        // no spurious rx_valid, value is correct
+      assert (!(pending && age > 3'd3));              // a completed byte is not lost or delayed
     end
   end
 
@@ -115,9 +115,9 @@ module spi_slave_props (
 
   always @(*) begin
     if (f_past_valid) begin
-      cover (rx_valid);                               // bir byte teslim edildi
-      cover (rx_valid && !frame_active);              // CS-hold yarisi: son byte, CS kalkmis gorunurken
-      cover (frame_start && got_byte);                // bir byte'tan sonra ikinci frame basliyor
+      cover (rx_valid);                               // a byte was delivered
+      cover (rx_valid && !frame_active);              // CS-hold case: last byte, arrives while CS appears to have risen
+      cover (frame_start && got_byte);                // a second frame starts after a byte
     end
   end
 

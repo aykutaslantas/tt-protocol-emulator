@@ -1,11 +1,11 @@
 /*
- * core.v - NSM adet state machine + paylasilan instruction memory + TX/RX FIFO'lar (ISA v1 + wrap + side-set)
+ * core.v - NSM state machines + shared instruction memory + TX/RX FIFOs (ISA v1 + wrap + side-set)
  *
- *   - Her SM'in bir TX FIFO'su (host -> SM) ve bir RX FIFO'su (SM -> host) var.
- *   - Tum SM'ler ayni pins_in'i gorur (senkronizasyon project.v'de yapilir).
- *   - Pin birlestirme: bir pinin degerini, o pini SUREN (pins_oe = 1) en buyuk
- *     numarali SM belirler. Kimse surmuyorsa pin degeri 0, pins_driven 0.
- *   - pins_out ve pins_driven flop'tan cikar (registered output).
+ *   - Each SM has a TX FIFO (host -> SM) and an RX FIFO (SM -> host).
+ *   - All SMs see the same pins_in (synchronization is done in project.v).
+ *   - Pin merging: the value of a pin is set by the highest
+ *     numbered SM that drives it (pins_oe = 1). If nobody drives it, the pin value is 0, pins_driven 0.
+ *   - pins_out and pins_driven come from flops (registered output).
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -18,12 +18,12 @@ module core #(
     input  wire              clk,
     input  wire              rst_n,
 
-    // Instruction memory yazma (host_ctrl)
+    // Instruction memory write (host_ctrl)
     input  wire              imem_we,
     input  wire [5:0]        imem_waddr,
     input  wire [15:0]       imem_wdata,
 
-    // TX FIFO'lar (host -> SM): tek veri bus'i, tx_push hangi FIFO'ya yazilacagini secer
+    // TX FIFOs (host -> SM): single data bus, tx_push selects which FIFO is written
     input  wire [NSM-1:0]    tx_push,
     input  wire [31:0]       tx_push_data,
     output wire [NSM-1:0]    tx_full,
@@ -31,7 +31,7 @@ module core #(
     output wire [NSM-1:0]    tx_overflow,
     input  wire [NSM-1:0]    tx_clear_ovf,
 
-    // RX FIFO'lar (SM -> host): FWFT, SM i'nin siradaki word'u rx_rdata[i*32 +: 32]
+    // RX FIFOs (SM -> host): FWFT, next word of SM i is rx_rdata[i*32 +: 32]
     input  wire [NSM-1:0]    rx_pop,
     output wire [NSM*32-1:0] rx_rdata,
     output wire [NSM-1:0]    rx_full,
@@ -39,7 +39,7 @@ module core #(
     output wire [NSM-1:0]    rx_overflow,
     input  wire [NSM-1:0]    rx_clear_ovf,
 
-    // Kontrol ve config (SM i: [i*32 +: 32])
+    // Control and config (SM i: [i*32 +: 32])
     input  wire [NSM-1:0]    sm_en,
     input  wire [NSM*32-1:0] cfg_clkdiv,    // [31:16] int, [15:8] frac
     input  wire [NSM*32-1:0] cfg_pinctrl,   // [3:0] out_base, [8:4] out_count,
@@ -51,25 +51,25 @@ module core #(
                                             // [12] wrap_en, [16:13] side_base,
                                             // [18:17] side_count, [19] side_pindir,
                                             // [20] side_opt, [21] release_on_disable
-                                            // (diger bitler rezerve)
+                                            // (other bits reserved)
 
-    // Pinler
-    input  wire [15:0]       pins_in,       // senkronize edilmis girisler (project.v)
+    // Pins
+    input  wire [15:0]       pins_in,       // synchronized inputs (project.v)
     output reg  [15:0]       pins_out,      // registered
-    output reg  [15:0]       pins_driven    // registered: 1 = bu pin suruluyor
+    output reg  [15:0]       pins_driven    // registered: 1 = this pin is driven
 );
 
-  // JMP adres alani 6 bit -> memory 64 word ile sabit
+  // JMP address field is 6 bits -> memory fixed at 64 words
   localparam integer AW = 6;
 
-  wire [NSM*AW-1:0] pcs; // SM'lerin imem okuma adresleri (imem_addr, PC degil)
+  wire [NSM*AW-1:0] pcs; // imem read addresses of the SMs (imem_addr, not PC)
   wire [NSM*16-1:0] instrs;
   wire [NSM*16-1:0] sm_pins;
   wire [NSM*16-1:0] sm_oes;
 
-  // Ortak cycle sayaci (IN kaynagi 010): reset'ten beri gecen clock sayisi, 24 bitte
-  // sarar (40 MHz'de 0.42 s). Butun SM'ler ayni degeri gorur: SM'ler arasi olaylar
-  // ayni zaman ekseninde olculur. sm_en'den bagimsiz calisir.
+  // Shared cycle counter (IN source 010): clocks since reset, wraps at 24 bits
+  // (0.42 s at 40 MHz). All SMs see the same value: events across SMs are
+  // measured on the same time axis. Runs independently of sm_en.
   reg [23:0] cycle_cnt;
   always @(posedge clk) begin
     if (!rst_n) cycle_cnt <= 24'd0;
@@ -77,7 +77,7 @@ module core #(
   end
 
   // ---------------------------------------------------------------
-  // Paylasilan instruction memory
+  // Shared instruction memory
   // ---------------------------------------------------------------
   imem #(
       .WORDS (64),
@@ -93,13 +93,13 @@ module core #(
   );
 
   // ---------------------------------------------------------------
-  // Her SM icin: TX FIFO + SM + RX FIFO
+  // Per SM: TX FIFO + SM + RX FIFO
   // ---------------------------------------------------------------
   genvar i;
   generate
     for (i = 0; i < NSM; i = i + 1) begin : g_sm
-      // Bilerek kullanilmayan bitler: clkdiv[7:0] (CLKDIV'in alt byte'i, readback icin
-      // saklaniyor), execctrl[31:22] (rezerve, host_ctrl'den sabit 0).
+      // Intentionally unused bits: clkdiv[7:0] (low byte of CLKDIV, kept for readback),
+      // execctrl[31:22] (reserved, constant 0 from host_ctrl).
       /* verilator lint_off UNUSEDSIGNAL */
       wire [31:0] clkdiv   = cfg_clkdiv  [i*32 +: 32];
       wire [31:0] pinctrl  = cfg_pinctrl [i*32 +: 32];
@@ -150,7 +150,7 @@ module core #(
       );
       assign rx_full[i] = rxf_full;
 
-      // pc_o (gozlem/test) ve pins_mask (SM icinde kullaniliyor) core'da bos birakilir.
+      // pc_o (observation/test) and pins_mask (used inside the SM) are left open in core.
       /* verilator lint_off PINCONNECTEMPTY */
       sm u_sm (
           .clk         (clk),
@@ -176,8 +176,8 @@ module core #(
           .side_opt    (execctrl[20]),
           .release_on_disable(execctrl[21]),
           .cycle_cnt   (cycle_cnt),
-          .pc_o        (),                    // sadece gozlem icin, core'da kullanilmiyor
-          .imem_addr   (pcs[i*AW +: AW]),     // prefetch: bir sonraki instruction'in adresi
+          .pc_o        (),                    // for observation only, unused in core
+          .imem_addr   (pcs[i*AW +: AW]),     // prefetch: address of the next instruction
           .instr       (instrs[i*16 +: 16]),
           .tx_data     (txf_data),
           .tx_empty    (txf_empty),
@@ -187,7 +187,7 @@ module core #(
           .rx_push     (rxf_push),
           .pins_in     (pins_in),
           .pins_out    (sm_pins[i*16 +: 16]),
-          .pins_mask   (),                    // core'da kullanilmiyor (pins_oe yeterli)
+          .pins_mask   (),                    // unused in core (pins_oe is enough)
           .pins_oe     (sm_oes [i*16 +: 16])
       );
       /* verilator lint_on PINCONNECTEMPTY */
@@ -195,9 +195,9 @@ module core #(
   endgenerate
 
   // ---------------------------------------------------------------
-  // Pin birlestirme (kombinasyonel): dongu kucukten buyuge gider; bir pini
-  // suren sonraki (buyuk numarali) SM, oncekinin degerini ezer.
-  // Pini grubunda tutup SURMEYEN SM (pindirs = 0) hicbir seyi ezmez.
+  // Pin merging (combinational): the loop goes from low to high; the later
+  // (higher numbered) SM that drives a pin overwrites the earlier value.
+  // An SM that keeps the pin in its group but does NOT drive it (pindirs = 0) overwrites nothing.
   // ---------------------------------------------------------------
   reg [15:0] merged_val;
   reg [15:0] merged_oe;
@@ -213,8 +213,8 @@ module core #(
   end
 
   // ---------------------------------------------------------------
-  // Registered output: pad'lere giden degerler flop'tan cikar
-  // (glitch yok, pad'e giden yol kisa ve her build'de ayni)
+  // Registered output: values going to the pads come from flops
+  // (no glitches, short path to the pad, same in every build)
   // ---------------------------------------------------------------
   always @(posedge clk) begin
     if (!rst_n) begin
