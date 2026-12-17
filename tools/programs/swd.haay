@@ -1,0 +1,48 @@
+; swd.haay - SWD host (Arm Serial Wire Debug): one command word, up to 32 SWCLK cycles.
+; 11 words.
+;
+; A command either drives SWDIO or releases it, for 1..32 SWCLK cycles; SWDIO is sampled
+; in every cycle. A whole SWD transaction (request, turnaround, ACK, data, parity) is a
+; sequence of such commands, so the host can look at the ACK before it starts the data
+; phase.
+;
+; Configuration (PINCTRL):
+;   OUT group = SWDIO            (out_base = SWDIO, out_count = 1, out_shiftdir = 0: LSB
+;                                 first)
+;   SET group = SWCLK            (set_base = SWCLK, set_count = 1)
+;   in_base   = SWDIO            (in_shiftdir = 0: shift right)
+;   SWDIO must be a uio pin (8..15) with a pull-up.
+;
+; Host (TX_WORDS), one word per command:
+;   [0]     1 = drive SWDIO, 0 = release it
+;   [5:1]   number of SWCLK cycles - 1
+;   [31:6]  bits to drive, first bit in [6] (at most 26 per command)
+;   one RX word per command (push is blocking: read RX while sending, as with SPI): the n
+;   samples are in bits [31:32-n], first cycle in the lowest of them. Only the samples of a
+;   releasing command mean something: while driving, the SM sees its own bits late
+;   (input synchronizer).
+;
+; Timing at CLKDIV 1 (40 MHz): one SWCLK cycle is 8 clocks (5 MHz), low 5 clocks and high
+; 3; between commands SWCLK stays low longer (SWD allows a stopped clock). SWDIO is set
+; 3 clocks before the rising edge. It is sampled at the end of the low phase, so the
+; target has most of a cycle after the rising edge to drive it. The target may change SWDIO
+; at most this long after the rising edge at the pad (tests/test_swd.py):
+;   CLKDIV 1: 75 ns     CLKDIV 2: 250 ns     CLKDIV 8: 1300 ns
+
+.define SWCLK_LOW  0
+.define SWCLK_HIGH 1
+
+        set pins, SWCLK_LOW
+        set pindirs, 1          ; SWCLK
+.wrap_target
+        pull block
+        out pindirs, 1          ; [0]: drive or release SWDIO
+        out x, 5                ; cycles - 1
+bit:
+        out pins, 1 [1]         ; SWDIO (SWCLK low); no effect while released
+        in pins, 1              ; sample just before the rising edge
+        set pins, SWCLK_HIGH [2]
+        set pins, SWCLK_LOW
+        jmp x--, bit
+        push block
+.wrap
