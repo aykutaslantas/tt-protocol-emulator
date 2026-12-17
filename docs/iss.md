@@ -259,3 +259,33 @@ execute instead of issue, the side-set pins missing from the pin mask, `release_
 ignored, the delay not masked, `side_count = 3` not treated as reserved, `side_opt` acting
 without side-set pins, `side_pindir` inverted, the value bits taken from the wrong
 position, and `OUT`/`SET` winning over side-set. The lockstep reported all 9.
+
+Which test reports which fault, for the optional enable bit, `release_on_disable` and the
+side-set pin rules. Each change was made alone in a copy of `src/sm.v`; the figures are
+failing tests / tests run, with `COCOTB_RANDOM_SEED=1`.
+
+| Change to `sm.v` | lockstep | `test/sm` | core, side-set programs | whole chip, host library |
+|------------------|----------|-----------|-------------------------|--------------------------|
+| none (baseline) | 0/2 | 0/30 | 0/11 | 0/7 |
+| opt: enable bit ignored, side-set always applied | 2/2 | 1/30 | 6/11 | 1/7 |
+| opt: enable bit not taken out of the delay field | 2/2 | 3/30 | 5/11 | 0/7 |
+| opt: side value read one bit too high | 2/2 | 3/30 | 11/11 | 2/7 |
+| opt: enable bit acts with `side_count` 0 or 3 | 1/2 | 1/30 | 0/11 | 0/7 |
+| release: flag ignored | 1/2 | 1/30 | 1/11 | 0/7 |
+| release: pins released while the SM is enabled | 2/2 | 1/30 | 5/11 | 1/7 |
+| release: pins released on disable without the flag | 1/2 | 1/30 | 0/11 | 0/7 |
+| side-set pins missing from the output enable | 2/2 | 4/30 | 5/11 | 1/7 |
+| `OUT`/`SET` wins over side-set | 2/2 | 6/30 | 0/11 | 0/7 |
+| side-set waits until a stall ends | 2/2 | 1/30 | 5/11 | 1/7 |
+| `side_pindir` ignored | 2/2 | 3/30 | 5/11 | 1/7 |
+
+Core is `test/core/test_sideset.py`, whole chip is `test/test_host_lib.py`. Lockstep and
+`test/sm` report all 11. The tests with real programs miss the rules that no program
+relies on: a reserved `side_count`, release without the flag, and `OUT`/`SET` on a side-set
+pin. A single lockstep failure out of 2 is the random-program test: the example programs
+do not use those settings.
+
+Lockstep does not cover the input synchronizer, which is in `src/project.v`. A device
+model on the core therefore has to delay the input pins by 2 clocks itself. Without this,
+`jtag.haay` with the delay on `out pins, 2` removed still read the right IDCODE on the
+core, while the model at chip level and the whole-chip test read it one bit late.
