@@ -1,12 +1,12 @@
-// fifo_props.sv - fifo.v icin formal property'ler (SymbiYosys)
-// fifo'yu instantiate eder; yanina farkli yazilmis bir referans model koyar (pointer yok,
-// bas eleman alt bitlerde, pop'ta kaydirma) ve her clock'ta ikisinin ayni oldugunu assert eder.
-// src/ degismez.
+// fifo_props.sv - formal properties for fifo.v (SymbiYosys)
+// Instantiates fifo and puts a differently written reference model next to it (no pointers,
+// head element in the low bits, shift on pop) and asserts on every clock that both are the same.
+// src/ is not changed.
 `default_nettype none
 
 module fifo_props #(
-    parameter integer WIDTH = 8,     // veri genisligi kanitin sonucunu degistirmez; kucuk = hizli
-    parameter integer DEPTH = 4      // cipteki deger
+    parameter integer WIDTH = 8,     // data width does not change the proof result; small = fast
+    parameter integer DEPTH = 4      // value on the chip
 ) (
     input wire             clk,
     input wire             rst_n,
@@ -16,7 +16,7 @@ module fifo_props #(
     input wire             clear_overflow
 );
 
-  // ---------------- tasarim ----------------
+  // ---------------- design ----------------
   wire             full, empty, overflow;
   wire [WIDTH-1:0] pop_data;
 
@@ -28,25 +28,25 @@ module fifo_props #(
   );
 
   // ---------------- reset ----------------
-  // Ilk clock'ta reset zorunlu (assume). Sonrasinda rst_n de serbest: solver istedigi
-  // anda reset verebilir, model de tasarim gibi senkron resetlenir.
+  // Reset is forced on the first clock (assume). After that rst_n is also free: the solver can reset
+  // at any time, the model is reset synchronously like the design.
   reg f_past_valid = 1'b0;
   always @(posedge clk) f_past_valid <= 1'b1;
   always @(*) if (!f_past_valid) assume(!rst_n);
 
-  // ---------------- referans model ----------------
+  // ---------------- reference model ----------------
   localparam integer CW = $clog2(DEPTH + 1);           // 0..DEPTH
 
-  reg [WIDTH*DEPTH-1:0] q;                               // q[WIDTH-1:0] = bas eleman
+  reg [WIDTH*DEPTH-1:0] q;                               // q[WIDTH-1:0] = head element
   reg [CW-1:0]          m_count;
   reg                   m_ovf;
 
   wire m_full  = (m_count == DEPTH);
   wire m_empty = (m_count == 0);
-  wire m_push  = push && !m_full;                        // doluyken yazma reddedilir
-  wire m_pop   = pop  && !m_empty;                       // bosken okuma yok sayilir
+  wire m_push  = push && !m_full;                        // write is rejected when full
+  wire m_pop   = pop  && !m_empty;                       // read is ignored when empty
 
-  // pop: kaydir; push: yeni eleman son dolu yerin arkasina (pop ayni clock'taysa bir asagi)
+  // pop: shift; push: new element goes behind the last full slot (one lower if pop is in the same clock)
   wire [WIDTH*DEPTH-1:0] q_shift = m_pop ? (q >> WIDTH) : q;
   wire [CW-1:0]          wpos    = m_count - m_pop;
   wire [WIDTH*DEPTH-1:0] wmask   = {{(WIDTH*(DEPTH-1)){1'b0}}, {WIDTH{1'b1}}} << (WIDTH * wpos);
@@ -59,33 +59,33 @@ module fifo_props #(
     end else begin
       q       <= m_push ? ((q_shift & ~wmask) | wval) : q_shift;
       m_count <= m_count + m_push - m_pop;
-      if (push && m_full)       m_ovf <= 1'b1;           // set, clear'dan oncelikli
+      if (push && m_full)       m_ovf <= 1'b1;           // set has priority over clear
       else if (clear_overflow)  m_ovf <= 1'b0;
     end
   end
 
-  // ---------------- property'ler ----------------
+  // ---------------- properties ----------------
   always @(*) begin
     if (f_past_valid) begin
       assert (empty    == m_empty);
       assert (full     == m_full);
       assert (overflow == m_ovf);
       if (!m_empty)
-        assert (pop_data == q[WIDTH-1:0]);               // FWFT: siradaki eleman hep cikista
+        assert (pop_data == q[WIDTH-1:0]);               // FWFT: next element is always at the output
     end
   end
 
-  // ---------------- cover: kanitin bos gecmedigini gosterir ----------------
-  reg seen_pop = 1'b0;                                   // en az bir pop oldu mu (pointer sarmasi)
+  // ---------------- cover: shows the proof is not vacuous ----------------
+  reg seen_pop = 1'b0;                                   // has at least one pop happened (pointer wrap)
   always @(posedge clk) if (!rst_n) seen_pop <= 1'b0; else if (m_pop) seen_pop <= 1'b1;
 
   always @(*) begin
     if (f_past_valid && rst_n) begin
-      cover (full);                                      // FIFO dolabiliyor
-      cover (full && seen_pop);                          // pop'tan sonra tekrar doluyor: pointer'lar sariyor
-      cover (overflow);                                  // overflow olabiliyor
-      cover (m_count == 2 && push && pop);               // ayni clock'ta push + pop
-      cover (overflow && clear_overflow && push && full);// set ve clear ayni anda
+      cover (full);                                      // FIFO can fill up
+      cover (full && seen_pop);                          // fills again after a pop: pointers wrap
+      cover (overflow);                                  // overflow can happen
+      cover (m_count == 2 && push && pop);               // push + pop in the same clock
+      cover (overflow && clear_overflow && push && full);// set and clear at the same time
     end
   end
 

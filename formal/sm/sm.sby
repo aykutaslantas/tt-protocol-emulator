@@ -1,6 +1,6 @@
 # sm.sby - SymbiYosys: sby -f sm.sby
-#   prove: side-set ve pin yazma kurallari (k-induction; kurallar tek adimlik)
-#   cover: stall'da side-set, open drain wait, SET ile ayni pin
+#   prove: side-set and pin write rules (k-induction; the rules are single-step)
+#   cover: side-set during stall, open drain wait, same pin as SET
 [tasks]
 prove
 cover
@@ -15,12 +15,12 @@ cover: depth 12
 smtbmc yices
 
 [script]
-# once sm'i elaborate et ve process'leri flop'a cevir; sonra ic sinyalleri port yap
+# first elaborate sm and convert processes to flops; then make the internal signals ports
 read -formal sm.v
 hierarchy -top sm
 proc
 expose sm/issue sm/exec sm/instr_q sm/pindirs
-# wrapper ve gercek top
+# wrapper and the real top
 read -formal sm_props.sv
 prep -top sm_props
 

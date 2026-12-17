@@ -1,6 +1,6 @@
 # spi_host.sby - SymbiYosys: sby -f spi_host.sby
-#   prove: TX_BYTES / TX_WORDS verisi, frame'in son byte'i dahil, eksiksiz ve dogru push edilir
-#   cover: TX_BYTES push'u ve CS-hold yarisi
+#   prove: TX_BYTES / TX_WORDS data, including the last byte of the frame, is pushed completely and correctly
+#   cover: TX_BYTES push and the CS-hold case
 [tasks]
 prove
 cover

@@ -1,6 +1,6 @@
 # fifo.sby - SymbiYosys: sby -f fifo.sby
-#   prove: assert'ler HICBIR derinlikte bozulmuyor (abc pdr: inductive invariant'i kendisi bulur)
-#   cover: cover hedeflerinin her biri gercekten olusabiliyor mu (trace uretir)
+#   prove: the asserts never fail at any depth (abc pdr finds the inductive invariant itself)
+#   cover: can each cover target really happen (produces a trace)
 [tasks]
 prove
 cover
