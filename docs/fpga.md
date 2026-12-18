@@ -7,6 +7,10 @@ on 18 December 2026; raw logic analyzer captures are in `docs/fpga/`.
 
 ![zybo_top block diagram](fpga/zybo_top_diagram.jpg)
 
+![The setup: Zybo Z7-20, X-NUCLEO-IKS01A2 sensor board, breadboard with the loopback wires, logic analyzer](fpga/zybo_setup.jpg)
+
+![I2C demo passing on the board](fpga/zybo_setup_laptop.jpg)
+
 ## Setup
 
 | Part | What it does |
