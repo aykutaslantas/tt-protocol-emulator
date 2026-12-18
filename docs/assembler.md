@@ -212,6 +212,7 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `i2c_master_fast.haay` | `i2c_master.haay` for Fast-mode (400 kHz): SCL 6 ticks low and 4 high per bit | 26 |
 | `ws2812.haay` | WS2812 LED chain driver, 889 kHz, 24 bits per LED | 14 |
 | `onewire.haay` | 1-Wire master, standard speed: reset/presence, byte write and read | 25 |
+| `can_tx.haay` | CAN 2.0A transmit: the host writes the finished bit sequence (CRC-15, stuffing); the program sets the bit rate (500 kbit/s at CLKDIV 10) | 7 |
 | `cec.haay` | HDMI-CEC initiator: start bit, data blocks with EOM and ACK | 20 |
 | `uart_tx_wrap.haay` | `uart_tx.haay` with wrap instead of the closing `jmp` (one tick less per byte) | 10 |
 | `uart_rx_wrap.haay` | `uart_rx.haay` with wrap instead of the copied loop start ([isa.md](isa.md) Section 10.5) | 10 |
