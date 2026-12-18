@@ -125,6 +125,11 @@ must be uio pins with pull-ups. For programs with side-set the helper sets the s
 base in EXECCTRL (and `release_on_disable` for I2C). The I2C divider is rounded up, so
 SCL never runs above `freq`. A missing ACK raises `I2cNack` after the STOP.
 
+Start a UART transmitter before the receiver that listens to it. After reset an
+output pin is 0 until its program drives it (`uart_tx` sets the idle level in its
+prologue); a receiver that already runs takes the low line for a start bit and pushes
+one 0xFF word. On the FPGA ([fpga.md](fpga.md)) this overflowed the 4-word RX FIFO.
+
 ```python
 import i2c_master_v2
 from protoemu_protocols import I2cMaster
@@ -142,6 +147,8 @@ Every `send` and `receive` step costs a STATUS read (6 bytes) and a data frame. 
 FIFOs hold 4 words, so a protocol whose SM consumes or produces words faster than the
 host can run these frames needs a fast transport. A bit-banged transport in MicroPython
 is enough for loading, configuration and slow protocols.
+Over the Zybo bridge ([fpga.md](fpga.md)) one frame takes about 2 ms; there a
+lower `max_polls` (for example 1000) makes a missing device fail within seconds.
 
 ## Tests
 
