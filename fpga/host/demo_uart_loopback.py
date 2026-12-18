@@ -31,7 +31,7 @@ port = sys.argv[1] if len(sys.argv) > 1 else "COM7"
 
 br = ZyboBridge(port)
 br.reset()
-emu = ProtoEmu(br)
+emu = ProtoEmu(br, max_polls=1000)     # fail in seconds instead of minutes
 emu.check_link()
 
 emu.load(uart_tx)
