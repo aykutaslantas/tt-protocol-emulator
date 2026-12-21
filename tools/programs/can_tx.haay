@@ -1,0 +1,24 @@
+; can_tx.haay - CAN 2.0A transmitter bit stream (bit timing only). 7 words.
+;
+; The host computes the frame (fields, CRC-15, bit stuffing) and writes the finished bit
+; sequence into the TX FIFO; this program puts the bits on the pin at an exact bit rate.
+;
+; Configuration (PINCTRL): OUT group and SET group = the CAN TX pin (count 1 each),
+; out_shiftdir = 0 (LSB first). At CLKDIV 10 and 40 MHz one bit is 8 ticks = 80 clocks
+; = 500 kbit/s. The pin idles recessive (1).
+;
+; Host word: [4:0] n - 2 (n = 2..27 bits), [31:5] the bits, first bit in [5].
+; The frame must end with recessive bits (EOF, intermission); the pin keeps the last bit.
+; The bit period is the same across word boundaries: the pull and the count load take the
+; two ticks that the last bit leaves free.
+
+        set pins, 1
+        set pindirs, 1
+.wrap_target
+        pull block
+        out x, 5                ; n - 2
+bit:
+        out pins, 1 [6]         ; 8 ticks per bit with the jump
+        jmp x--, bit
+        out pins, 1 [5]         ; last bit: 6 ticks, pull + out x make 8
+.wrap

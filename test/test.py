@@ -1070,3 +1070,38 @@ async def test_swd_via_spi(dut):
     await read(1, 0x4)
     assert await read(0, swd.DP_RDBUFF) == 0xDEADBEEF
     assert target.errors == [], target.errors
+
+
+# ======================================================================
+# CAN 2.0A TX (can_tx.haay): tam sistem, CLKDIV 10 (500 kbit/s). Pin uo_out[0].
+# Hat modeli: test/common/models/can.py (ISS ve core testleriyle ayni).
+# ======================================================================
+from models import can                                                    # noqa: E402
+
+
+async def can_pad(dut, bus):
+    while True:
+        bus.step(get_sim_time(unit="ns"), int(dut.uo_out.value) & 1)
+        await FallingEdge(dut.clk)
+
+
+@cocotb.test(timeout_time=20, timeout_unit="ms")
+async def test_can_tx_via_spi(dut):
+    """CAN TX, tam sistem: host CRC-15 ve dolgu bitlerini hesaplar, hazir bit dizisini SPI
+    ile TX FIFO'ya yazar; SM 500 kbit/s basar. Model frame'i cozer: stuffing, CRC, sabit
+    bitler, EOF ve kenarlarin bit sinirinda olmasi denetlenir."""
+    bus = can.CanBus()
+    host = await start(dut)
+    pinctrl = pack_pinctrl_v1(out_base=0, out_count=1, set_base=0, set_count=1, shiftdir=0)
+    await configure(host, program("can_tx.haay"), {0: (pack_clkdiv(10), pinctrl)})
+    # Pin SM baslayana kadar surulmuyor (uo_out = 0); gercek hatta pull-up var. Hat modeli
+    # SM pini 1'e surduktan sonra baslar.
+    await ClockCycles(dut.clk, 40)
+    cocotb.start_soon(can_pad(dut, bus))
+    bits = can.build_frame(0x1A5, b"\x00\xFF\x55")
+    await transact(host, 0, can.words(bits), 0)
+    await ClockCycles(dut.clk, 80 * (len(bits) + 5))
+    got = bus.decode()
+    dut._log.info(f"CAN frame: {got}")
+    assert got == (0x1A5, b"\x00\xFF\x55")
+    assert bus.errors == [], bus.errors
