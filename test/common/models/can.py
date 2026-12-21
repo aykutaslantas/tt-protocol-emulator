@@ -109,6 +109,11 @@ class CanBus:
                 n = sum(raw[15:19][k] << (3 - k) for k in range(4))
                 if len(raw) == 19 + 8 * min(n, 8) + 15:
                     break
+        if run == 5:                               # son CRC bitinden sonraki stuff biti
+            if level(i) == last:
+                self.errors.append("stuff error")
+                return None
+            i += 1
         body, crc = raw[:-15], sum(b << (14 - k) for k, b in enumerate(raw[-15:]))
         if crc != crc15(body):
             self.errors.append(f"CRC mismatch {crc:#06x} != {crc15(body):#06x}")

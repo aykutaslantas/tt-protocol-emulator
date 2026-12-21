@@ -31,19 +31,23 @@ class Run:
         if self.tx and st.state.tx_level < 4:
             st.tx_push(self.tx.pop(0))
 
-    def send(self, ident, data, ack=1):
-        bits = can.build_frame(ident, data, ack)
+    def push(self, bits):
+        """Hazir bit dizisini word'lere bolup TX FIFO'ya verir, son bit cikana kadar kosar."""
         self.tx = can.words(bits)
         self.board.run_until(lambda: not self.tx and self.board.sm.state.tx_level == 0,
                              limit=100 * (len(bits) + 10) * 10)
         for _ in range(100 * 10):                  # son word'un bitlerini bitir
             self.board.step()
+
+    def send(self, ident, data, ack=1):
+        self.push(can.build_frame(ident, data, ack))
         return self.bus.decode()
 
 
 @pytest.mark.parametrize("ident, data", [
     (0x123, b"\x55"), (0x7FF, b""), (0x000, b"\x00" * 8), (0x555, b"\xFF" * 8),
     (0x1A2, bytes(range(8))), (0x0F0, b"\x80\x01"),
+    (0x017, b""),        # CRC'nin son 5 biti 1: CRC'den sonra dominant stuff biti gelir
 ])
 def test_frames_decode(ident, data):
     run = Run()
@@ -52,9 +56,22 @@ def test_frames_decode(ident, data):
 
 
 def test_two_frames_back_to_back():
+    """Iki frame tek bit akisinda, intermission'dan hemen sonra SOF (reset yok, bosluk yok).
+    Ilk model tum kenarlari denetler, yani bit suresi frame siniri boyunca da sabit; ikinci
+    frame, ikinci SOF'tan itibaren ayri bir modelle cozulur."""
     run = Run()
-    assert run.send(0x100, b"\xA5") == (0x100, b"\xA5")
-    assert run.bus.errors == []
+    first = can.build_frame(0x100, b"\xA5")
+    second = can.build_frame(0x101, b"\x5A")
+    run.push(first + second)
+    assert run.bus.decode() == (0x100, b"\xA5")
+    assert run.bus.errors == [], run.bus.errors
+    t_sof2 = run.bus.edges[1][0] + len(first) * run.bus.bit_ns
+    bus2 = can.CanBus(bit_ns=run.bus.bit_ns)
+    for t, level in run.bus.edges[1:]:
+        if t >= t_sof2 - bus2.tol:
+            bus2.step(t, level)
+    assert bus2.decode() == (0x101, b"\x5A")
+    assert bus2.errors == [], bus2.errors
 
 
 def test_bit_rate_is_500k():
@@ -69,23 +86,25 @@ def test_model_catches_errors():
     for mutate, text in ((lambda b: b[:30] + [1 - b[30]] + b[31:], "CRC|stuff"),
                          (lambda b: b[:-8] + [0] + b[-7:], "delimiter")):
         run = Run()
-        bits = mutate(can.build_frame(0x123, b"\x55"))
-        run.tx = can.words(bits)
-        run.board.run_until(lambda: not run.tx and run.board.sm.state.tx_level == 0,
-                            limit=200000)
-        for _ in range(1000):
-            run.board.step()
+        run.push(mutate(can.build_frame(0x123, b"\x55")))
         run.bus.decode()
         assert run.bus.errors, text
 
 
-def test_crc15_known_value():
-    """Bit akisinin CRC'si, kaydirmali tanim ile bagimsiz hesaplanir."""
-    bits = can.frame_bits(0x123, b"\x55")
-    reg = 0
-    for b in bits:
-        n = b ^ (reg >> 14 & 1)
-        reg = (reg << 1) & 0x7FFF
-        if n:
-            reg ^= 0x4599
-    assert can.crc15(bits) == reg
+def test_crc15_check_value():
+    """Yayinlanmis referans: CRC-15/CAN katalog degeri (reveng), "123456789" MSB first -> 0x059E."""
+    bits = [(c >> i) & 1 for c in b"123456789" for i in range(7, -1, -1)]
+    assert can.crc15(bits) == 0x059E
+
+
+def test_model_stuff_bit_after_crc():
+    """CRC'nin son 5 biti ayni olunca CRC'den sonra bir stuff biti gelir. Model onu atlamali:
+    0x017'de stuff biti dominant (eski model bunu CRC delimiter sanip hata veriyordu), 0x009'da
+    recessive. Sadece model, ISS yok."""
+    for ident in (0x017, 0x009):
+        bits = can.build_frame(ident, b"")
+        bus = can.CanBus()
+        for k, b in enumerate(bits):
+            bus.step(1.0 + k * bus.bit_ns, b)
+        assert bus.decode() == (ident, b"")
+        assert bus.errors == [], (hex(ident), bus.errors)
