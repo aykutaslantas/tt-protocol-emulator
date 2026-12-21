@@ -1105,3 +1105,51 @@ async def test_can_tx_via_spi(dut):
     dut._log.info(f"CAN frame: {got}")
     assert got == (0x1A5, b"\x00\xFF\x55")
     assert bus.errors == [], bus.errors
+
+
+# ======================================================================
+# NEC infrared remote (flexibility trial): nec_tx.haay at the real 38 kHz carrier
+# ======================================================================
+from host import tx_overflow                                             # noqa: E402
+from models import nec                                                   # noqa: E402
+from vcd import write_vcd                                                # noqa: E402
+
+SIGROK_OUT = os.path.join(os.path.dirname(__file__), "sigrok_out")
+
+
+async def ir_pad(dut, line):
+    """Records uo_out[0] on every change of uo_out (cheaper than sampling every clock)."""
+    while True:
+        await dut.uo_out.value_change
+        line.step(get_sim_time(unit="ns"), int(dut.uo_out.value) & 1)
+
+
+async def send_paced(dut, host, sm, words, poll_clocks):
+    """Writes words one at a time; while the TX FIFO is full, reads STATUS every
+    poll_clocks clocks (fewer SPI frames than polling back to back)."""
+    for w in words:
+        while tx_full(await host.reg_read(REG_STATUS), sm):
+            await ClockCycles(dut.clk, poll_clocks)
+        await host.tx_words(sm, [w])
+
+
+@cocotb.test(timeout_time=200, timeout_unit="ms")
+async def test_nec_ir_via_spi(dut):
+    """NEC IR, whole chip, real 38 kHz carrier (one frame, 67.5 ms): the host writes
+    (mark, space) words over SPI. The model checks carrier period and duty, every mark and
+    period, and the inverted bytes. The pin is written to sigrok_out/nec_system.vcd for
+    tools/sigrok_decode.sh."""
+    line = nec.NecLine()
+    host = await start(dut)
+    pinctrl = pack_pinctrl_v1(out_base=0, out_count=1, set_base=0, set_count=1, shiftdir=0)
+    await configure(host, program("nec_tx.haay"), {0: (pack_clkdiv(*nec.CLKDIV), pinctrl)})
+    cocotb.start_soon(ir_pad(dut, line))
+    await send_paced(dut, host, 0, nec.build([("frame", 0x5A, 0x3C)]), 20000)
+    # up to 4 words in the FIFO and one running, each at most 2.25 ms
+    await ClockCycles(dut.clk, 6 * 92000)
+    assert not tx_overflow(await host.reg_read(REG_STATUS), 0)
+    write_vcd(os.path.join(SIGROK_OUT, "nec_system.vcd"), {"ir": line.edges}, timescale_ns=100)
+    got = line.decode()
+    dut._log.info(f"NEC: {got}")
+    assert got == [("frame", 0x5A, 0x3C)]
+    assert line.errors == [], line.errors

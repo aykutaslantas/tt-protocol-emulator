@@ -1,0 +1,30 @@
+; nec_tx.haay - infrared remote transmitter: carrier bursts and pauses. 9 words.
+;
+; The host turns a frame into (mark, space) pairs and writes one pair per word; this
+; program puts the 38 kHz carrier on the pin for the mark and keeps the pin low for the
+; space. It knows nothing about NEC: any pulse-distance IR protocol with a 1/3-duty
+; carrier uses the same program with other words (test/common/models/nec.py builds NEC).
+;
+; Configuration (PINCTRL): OUT group and SET group = the IR LED pin (count 1 each),
+; out_shiftdir = 0 (LSB first). One tick is a third of a carrier period: at 40 MHz,
+; CLKDIV 350 + 225/256 gives a 113 999 Hz tick and a 37 999.8 Hz carrier.
+;
+; Host word: [15:0] m - 1, the number of carrier periods in the mark (m >= 1);
+;            [31:16] s, the space: the pin stays low for s + 4 ticks before the next mark
+;            (the space loop, the OUT before it, and the next word's PULL and OUT).
+; Carrier: high for 1 tick, low for 2 (duty 1/3). The pin idles low (no carrier) while the
+; program waits for a word.
+
+        set pins, 0
+        set pindirs, 1
+.wrap_target
+        pull block
+        out x, 16               ; m - 1
+mark:
+        set pins, 1             ; carrier high: 1 tick
+        set pins, 0             ; carrier low: 2 ticks with the jump
+        jmp x--, mark
+        out x, 16               ; s
+space:
+        jmp x--, space          ; s + 1 ticks
+.wrap
