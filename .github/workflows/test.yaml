@@ -23,7 +23,14 @@ jobs:
 
       - name: Install iverilog
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+        # apt mirrors sometimes fail for a moment: try three times before failing the job
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y iverilog && exit 0
+            echo "apt-get failed (attempt $i of 3), retrying in 15 s"
+            sleep 15
+          done
+          exit 1
 
       # Set Python up and install cocotb
       - name: Setup python
@@ -76,7 +83,14 @@ jobs:
 
       - name: Install iverilog
         shell: bash
-        run: sudo apt-get update && sudo apt-get install -y iverilog
+        # apt mirrors sometimes fail for a moment: try three times before failing the job
+        run: |
+          for i in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y iverilog && exit 0
+            echo "apt-get failed (attempt $i of 3), retrying in 15 s"
+            sleep 15
+          done
+          exit 1
 
       - name: Setup python
         uses: actions/setup-python@v6
