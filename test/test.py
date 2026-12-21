@@ -1133,23 +1133,33 @@ async def send_paced(dut, host, sm, words, poll_clocks):
         await host.tx_words(sm, [w])
 
 
+GATE_LEVEL = os.environ.get("GATES") == "yes"
+
+
 @cocotb.test(timeout_time=200, timeout_unit="ms")
 async def test_nec_ir_via_spi(dut):
     """NEC IR, whole chip, real 38 kHz carrier (one frame, 67.5 ms): the host writes
     (mark, space) words over SPI. The model checks carrier period and duty, every mark and
     period, and the inverted bytes. The pin is written to sigrok_out/nec_system.vcd for
-    tools/sigrok_decode.sh."""
-    line = nec.NecLine()
+    tools/sigrok_decode.sh.
+    At gate level the same program and words run at CLKDIV 10 (35 times faster, the model
+    scales its times): the real-time frame is 3 million clocks, too slow on the netlist."""
+    div = (10, 0) if GATE_LEVEL else nec.CLKDIV
+    clocks_per_tick = div[0] + div[1] / 256
+    words = nec.build([("frame", 0x5A, 0x3C)])
+    line = nec.NecLine(nec.tick_ns(*div))
     host = await start(dut)
     pinctrl = pack_pinctrl_v1(out_base=0, out_count=1, set_base=0, set_count=1, shiftdir=0)
-    await configure(host, program("nec_tx.haay"), {0: (pack_clkdiv(*nec.CLKDIV), pinctrl)})
+    await configure(host, program("nec_tx.haay"), {0: (pack_clkdiv(*div), pinctrl)})
     cocotb.start_soon(ir_pad(dut, line))
-    await send_paced(dut, host, 0, nec.build([("frame", 0x5A, 0x3C)]), 20000)
-    # up to 4 words in the FIFO and one running, each at most 2.25 ms
-    await ClockCycles(dut.clk, 6 * 92000)
+    await send_paced(dut, host, 0, words, int(57 * clocks_per_tick))      # ~0.5 ms real
+    # up to 4 words in the FIFO and one running
+    await ClockCycles(dut.clk, int((nec.duration_ticks(words[-5:]) + 16) * clocks_per_tick))
     assert not tx_overflow(await host.reg_read(REG_STATUS), 0)
-    write_vcd(os.path.join(SIGROK_OUT, "nec_system.vcd"), {"ir": line.edges}, timescale_ns=100)
+    if not GATE_LEVEL:
+        write_vcd(os.path.join(SIGROK_OUT, "nec_system.vcd"), {"ir": line.edges},
+                  timescale_ns=100)
     got = line.decode()
-    dut._log.info(f"NEC: {got}")
+    dut._log.info(f"NEC ({'gate level, CLKDIV 10' if GATE_LEVEL else 'RTL, 38 kHz'}): {got}")
     assert got == [("frame", 0x5A, 0x3C)]
     assert line.errors == [], line.errors
