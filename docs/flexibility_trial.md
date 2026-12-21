@@ -70,5 +70,17 @@ Each drawn protocol is classified as:
 
 ## 5. Results
 
+### Draw (21 Dec 2026, 12:00 UTC)
+
+- Round 6747446, randomness
+  `dedab3ec4d24ccc3ad2ca1c6da3d5185ea0b32b0571ebbd080de530c490d3e57`
+  (equal to SHA-256 of the round's signature, as the default chain defines it).
+- `python3 tools/trial_draw.py dedab3ec...3e57`:
+  - `dedab3ec` = 3738874860, mod 10 = 0: **NEC infrared remote**
+  - `4d24ccc3` = 1294257347, mod 9 = 8: **S/PDIF transmitter**
+  - `ad2ca1c6` = 2905383366, mod 8 = 6: **I2S transmitter**
+- Window: until 24 Dec 2026, 12:00 UTC.
+
+
 To be filled after the window: protocol, class, program size, time spent, commits,
 toolchain fixes (if any), and what we learned.
