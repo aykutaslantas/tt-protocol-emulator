@@ -78,7 +78,7 @@ def test_all_programs_fit_together():
                      "onewire": 25, "ps2_host": 23, "jtag": 12, "pulse_capture": 9, "spi_master": 17, "spi_master_v2": 13,
                      "swd": 11, "spi_mode1": 17, "spi_mode2": 17, "spi_mode3": 17, "uart_sniff": 11,
                      "uart_rx": 13, "uart_rx_wrap": 10, "uart_tx": 11, "uart_tx_wrap": 10,
-                     "ws2812": 14}
+                     "ws2812": 14, "nec_tx": 9}
 
 
 # ======================================================================

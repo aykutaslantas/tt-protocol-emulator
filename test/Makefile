@@ -18,6 +18,7 @@ else
 
 # Gate level simulation:
 SIM_BUILD				= sim_build/gl
+export GATES				# test.py reads it (os.environ)
 COMPILE_ARGS    += -DGL_TEST
 COMPILE_ARGS    += -DFUNCTIONAL
 COMPILE_ARGS    += -DSIM

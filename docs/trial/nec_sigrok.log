@@ -1,0 +1,41 @@
+# sigrok-cli 0.7.2
+# sigrok-cli -I vcd -i test/sigrok_out/nec_system.vcd -P ir_nec:ir=ir:cd_freq=38000:polarity=active-high -A ir_nec
+ir_nec-1: AGC pulse
+ir_nec-1: Long pause
+ir_nec-1: Leader code
+ir_nec-1: 0
+ir_nec-1: 1
+ir_nec-1: 0
+ir_nec-1: 1
+ir_nec-1: 1
+ir_nec-1: 0
+ir_nec-1: 1
+ir_nec-1: 0
+ir_nec-1: Address: 0x5A
+ir_nec-1: 1
+ir_nec-1: 0
+ir_nec-1: 1
+ir_nec-1: 0
+ir_nec-1: 0
+ir_nec-1: 1
+ir_nec-1: 0
+ir_nec-1: 1
+ir_nec-1: Address#: 0xA5
+ir_nec-1: 0
+ir_nec-1: 0
+ir_nec-1: 1
+ir_nec-1: 1
+ir_nec-1: 1
+ir_nec-1: 1
+ir_nec-1: 0
+ir_nec-1: 0
+ir_nec-1: Command: 0x3C
+ir_nec-1: 1
+ir_nec-1: 1
+ir_nec-1: 0
+ir_nec-1: 0
+ir_nec-1: 0
+ir_nec-1: 0
+ir_nec-1: 1
+ir_nec-1: 1
+ir_nec-1: Command#: 0xC3
