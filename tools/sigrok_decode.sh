@@ -15,8 +15,13 @@ case "$name" in
         pd="ir_nec:ir=ir:cd_freq=38000:polarity=active-high"
         ann=ir_nec
         expect="Address: 0x5A|Address#: 0xA5|Command: 0x3C|Command#: 0xC3" ;;
+    i2s)
+        in=test/sigrok_out/i2s_system.vcd
+        pd="i2s:sck=bclk:ws=ws:sd=sd"
+        ann=i2s
+        expect="Left: 0x8001|Right: 0x7FFE|Left: 0x1234|Right: 0xABCD" ;;
     *)
-        echo "usage: $0 nec" >&2
+        echo "usage: $0 nec|i2s" >&2
         exit 2 ;;
 esac
 mkdir -p docs/trial

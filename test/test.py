@@ -1163,3 +1163,40 @@ async def test_nec_ir_via_spi(dut):
     dut._log.info(f"NEC ({'gate level, CLKDIV 10' if GATE_LEVEL else 'RTL, 38 kHz'}): {got}")
     assert got == [("frame", 0x5A, 0x3C)]
     assert line.errors == [], line.errors
+
+
+# ======================================================================
+# I2S transmitter (flexibility trial): i2s_tx.haay, 48 kHz, 16-bit stereo
+# ======================================================================
+from models import i2s                                                   # noqa: E402
+
+
+async def i2s_pad(dut, line):
+    """uo_out[0] = BCLK, [1] = LRCLK, [2] = SD; recorded on every change of uo_out."""
+    while True:
+        await dut.uo_out.value_change
+        uo = int(dut.uo_out.value)
+        line.step(get_sim_time(unit="ns"), uo & 1, (uo >> 1) & 1, (uo >> 2) & 1)
+
+
+@cocotb.test(timeout_time=20, timeout_unit="ms")
+async def test_i2s_via_spi(dut):
+    """I2S, whole chip, 48 kHz: the host writes the SD enable word and eight stereo frames
+    over SPI (without a gap); the model decodes them and checks BCLK and LRCLK. The three
+    pins are written to sigrok_out/i2s_system.vcd for tools/sigrok_decode.sh."""
+    frames = [(0x8001, 0x7FFE), (0x0000, 0xFFFF), (0x1234, 0xABCD), (0xFFFF, 0x0000),
+              (0x5555, 0xAAAA), (0x0001, 0x8000), (0xDEAD, 0xBEEF), (0x0F0F, 0xF0F0)]
+    line = i2s.I2sLine()
+    host = await start(dut)
+    pinctrl = pack_pinctrl_v1(out_base=2, out_count=1, set_base=0, set_count=2, shiftdir=1)
+    await configure(host, program("i2s_tx.haay"), {0: (pack_clkdiv(*i2s.CLKDIV), pinctrl)})
+    cocotb.start_soon(i2s_pad(dut, line))
+    await send_paced(dut, host, 0, i2s.build(frames), 400)
+    await ClockCycles(dut.clk, 900 * 6)
+    assert not tx_overflow(await host.reg_read(REG_STATUS), 0)
+    write_vcd(os.path.join(SIGROK_OUT, "i2s_system.vcd"), line.edges, timescale_ns=25)
+    got = line.decode()
+    dut._log.info(f"I2S: {len(got)} frames")
+    assert got == frames
+    assert line.errors == [], line.errors
+    assert line.gaps() == [], line.gaps()
