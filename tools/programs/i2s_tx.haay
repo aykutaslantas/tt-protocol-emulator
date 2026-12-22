@@ -1,0 +1,43 @@
+; i2s_tx.haay - I2S transmitter, 16-bit stereo. 24 words.
+;
+; The host writes one stereo frame per word; the program puts BCLK, LRCLK (word select) and
+; SD on the pins in standard I2S: MSB first, SD changes while BCLK is low and is sampled on
+; the rising edge, LRCLK low = left and it changes one BCLK before the MSB of its channel.
+;
+; Configuration (PINCTRL): SET group = BCLK (set_base) and LRCLK (set_base + 1), count 2;
+; OUT group = SD, count 1; out_shiftdir = 1 (MSB first).
+; One BCLK is 6 ticks (3 low, 3 high): at 40 MHz, CLKDIV 4 + 87/256 gives BCLK 1.536 MHz,
+; that is 48 kHz sampling with 16-bit slots (32 BCLK per frame).
+;
+; Host words: the first word is 0x80000000 (it switches the SD pin to output). Then one word
+; per frame: [31:16] left sample, [15:0] right sample. While the TX FIFO is empty, BCLK stays
+; high and LRCLK low (right after the first frame); frames written without a gap form a continuous stream.
+
+        set pins, 0b11          ; BCLK high, LRCLK high (right channel idle)
+        set pindirs, 0b11
+        pull block
+        out pindirs, 1          ; first host word: SD output enable
+        set x, 14
+        set pins, 0b00 [2]      ; one BCLK with LRCLK low before the first MSB
+        set pins, 0b01 [1]
+.wrap_target
+        pull block
+left:
+        set pins, 0b00 [1]      ; BCLK low, left channel
+        out pins, 1
+        set pins, 0b01 [1]      ; BCLK high
+        jmp x--, left
+        set pins, 0b10 [1]      ; last left bit: LRCLK to right
+        out pins, 1
+        set pins, 0b11 [1]
+        set x, 14
+right:
+        set pins, 0b10 [1]
+        out pins, 1
+        set pins, 0b11 [1]
+        jmp x--, right
+        set pins, 0b00 [1]      ; last right bit: LRCLK to left
+        out pins, 1
+        set pins, 0b01
+        set x, 14               ; the PULL at the wrap fills the third high tick
+.wrap
