@@ -1200,3 +1200,43 @@ async def test_i2s_via_spi(dut):
     assert got == frames
     assert line.errors == [], line.errors
     assert line.gaps() == [], line.gaps()
+
+
+# ======================================================================
+# S/PDIF transmitter (flexibility trial): spdif_tx.haay, 32 kHz, 16-bit audio
+# ======================================================================
+from models import spdif                                                 # noqa: E402
+
+
+@cocotb.test(timeout_time=20, timeout_unit="ms")
+async def test_spdif_via_spi(dut):
+    """S/PDIF, whole chip, 32 kHz: the host writes 16 subframes (8 stereo frames) as
+    half-cell words over SPI, without a gap. The model decodes preambles, audio and parity
+    and checks the half-cell grid. The pin is written to sigrok_out/spdif_system.vcd for
+    tools/sigrok_decode.sh."""
+    samples = [(0x8001, 0x7FFE), (0x0000, 0xFFFF), (0x1234, 0xABCD), (0xFFFF, 0x0000),
+               (0x5555, 0xAAAA), (0x0001, 0x8000), (0xDEAD, 0xBEEF), (0x0F0F, 0xF0F0)]
+    line = spdif.SpdifLine()
+    host = await start(dut)
+    pinctrl = pack_pinctrl_v1(out_base=0, out_count=1, set_base=0, set_count=1, shiftdir=0)
+    await configure(host, program("spdif_tx.haay"), {0: (pack_clkdiv(*spdif.CLKDIV), pinctrl)})
+    cocotb.start_soon(ir_pad(dut, line))                 # records uo_out[0]
+    # The chip takes one word per 7.8 us, SPI needs ~9 us for a pair of words: the host
+    # writes two words per subframe period (15.6 us) by the clock, two pairs ahead at first.
+    words = spdif.build(samples)
+    t_next = get_sim_time(unit="ns")
+    for i in range(0, len(words), 2):
+        await host.tx_words(0, words[i:i + 2])
+        if i >= 2:
+            t_next += 64 * spdif.HALF_NS
+            wait = t_next - get_sim_time(unit="ns")
+            if wait > 0:
+                await Timer(round(wait * 1000), unit="ps")
+    await ClockCycles(dut.clk, 700 * 12)
+    assert not tx_overflow(await host.reg_read(REG_STATUS), 0)
+    write_vcd(os.path.join(SIGROK_OUT, "spdif_system.vcd"), {"spdif": line.edges},
+              timescale_ns=25)
+    got = line.decode()
+    dut._log.info(f"S/PDIF: {len(got)} subframes")
+    assert [g[1] for g in got] == [x for pair in samples for x in pair]
+    assert line.errors == [], line.errors

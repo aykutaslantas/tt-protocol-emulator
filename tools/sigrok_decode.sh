@@ -20,8 +20,13 @@ case "$name" in
         pd="i2s:sck=bclk:ws=ws:sd=sd"
         ann=i2s
         expect="Left: 0x8001|Right: 0x7FFE|Left: 0x1234|Right: 0xABCD" ;;
+    spdif)
+        in=test/sigrok_out/spdif_system.vcd
+        pd="spdif:data=spdif"
+        ann=spdif
+        expect="" ;;
     *)
-        echo "usage: $0 nec|i2s" >&2
+        echo "usage: $0 nec|i2s|spdif" >&2
         exit 2 ;;
 esac
 mkdir -p docs/trial
