@@ -1,0 +1,26 @@
+; spdif_tx.haay - S/PDIF transmitter: half-cell stream at a fixed rate. 9 words.
+;
+; The host turns each subframe (preamble, aux, audio, V, U, C, P) into its biphase-mark
+; half-cell levels (test/common/models/spdif.py) and writes them, 32 per word, two words per
+; subframe; this program puts them on the pin, one half-cell every 2 ticks. It knows
+; nothing about S/PDIF: any line code that is a fixed-rate level sequence uses it.
+;
+; Configuration (PINCTRL): OUT group and SET group = the S/PDIF pin (count 1 each),
+; out_shiftdir = 0 (LSB first). At 40 MHz, CLKDIV 4 + 226/256 makes a tick of 4.8828 clocks
+; and a half-cell of 244.14 ns: 4.096 MHz, 2.048 Mbit/s of time slots, 32 kHz sampling.
+;
+; Host word: bit k is the pin level for half-cell k of the word (bit 0 first).
+; The pin idles low. The words must follow without a gap: a gap holds the last level.
+
+        set pins, 0
+        set pindirs, 1
+        pull block
+.wrap_target
+        out pins, 1             ; first half-cell of the word
+        set x, 29
+half:
+        out pins, 1             ; 30 half-cells (2 ticks each with the jump)
+        jmp x--, half
+        out pins, 1             ; last half-cell; the PULL takes the second tick
+        pull block
+.wrap
