@@ -1,0 +1,678 @@
+# sigrok-cli 0.7.2
+# sigrok-cli -I vcd -i test/sigrok_out/spdif_system.vcd -P spdif:data=spdif -A spdif
+spdif-1: Signal Bitrate: 2000000 Mbit/s (=> 31250 kHz)
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0x0
+spdif-1: Sample 0x0
+spdif-1: Audio 0x0
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble B
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0x8001
+spdif-1: Sample 0x8001
+spdif-1: Audio 0x800100
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0x7ffe
+spdif-1: Sample 0x7ffe
+spdif-1: Audio 0x7ffe00
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble M
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0x0
+spdif-1: Sample 0x0
+spdif-1: Audio 0x0
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0xffff
+spdif-1: Sample 0xffff
+spdif-1: Audio 0xffff00
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble M
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: Aux 0x2c48
+spdif-1: Sample 0x2c48
+spdif-1: Audio 0x123400
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 1
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0xb3d5
+spdif-1: Sample 0xb3d5
+spdif-1: Audio 0xabcd00
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble M
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0xffff
+spdif-1: Sample 0xffff
+spdif-1: Audio 0xffff00
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0x0
+spdif-1: Sample 0x0
+spdif-1: Audio 0x0
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble M
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0xaaaa
+spdif-1: Sample 0xaaaa
+spdif-1: Audio 0x555500
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0x5555
+spdif-1: Sample 0x5555
+spdif-1: Audio 0xaaaa00
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble M
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: Aux 0x8000
+spdif-1: Sample 0x8000
+spdif-1: Audio 0x100
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 1
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: Aux 0x1
+spdif-1: Sample 0x1
+spdif-1: Audio 0x800000
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 1
+spdif-1: Preamble M
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: Aux 0xb57b
+spdif-1: Sample 0xb57b
+spdif-1: Audio 0xdead00
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 1
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: Aux 0xf77d
+spdif-1: Sample 0xf77d
+spdif-1: Audio 0xbeef00
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 1
+spdif-1: Preamble M
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0xf0f0
+spdif-1: Sample 0xf0f0
+spdif-1: Audio 0xf0f00
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 1
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0xf0f
+spdif-1: Sample 0xf0f
+spdif-1: Audio 0xf0f000
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble M
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: Aux 0x0
+spdif-1: Sample 0x0
+spdif-1: Audio 0x0
+spdif-1: V
+spdif-1: S: 0
+spdif-1: C: 0
+spdif-1: P: 0
+spdif-1: Preamble W
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0
+spdif-1: 0

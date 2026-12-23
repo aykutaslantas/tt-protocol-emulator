@@ -1181,18 +1181,20 @@ async def i2s_pad(dut, line):
 
 @cocotb.test(timeout_time=20, timeout_unit="ms")
 async def test_i2s_via_spi(dut):
-    """I2S, whole chip, 48 kHz: the host writes the SD enable word and eight stereo frames
+    """I2S, whole chip, 48 kHz: the host writes the SD enable word and nine stereo frames
     over SPI (without a gap); the model decodes them and checks BCLK and LRCLK. The three
     pins are written to sigrok_out/i2s_system.vcd for tools/sigrok_decode.sh."""
     frames = [(0x8001, 0x7FFE), (0x0000, 0xFFFF), (0x1234, 0xABCD), (0xFFFF, 0x0000),
-              (0x5555, 0xAAAA), (0x0001, 0x8000), (0xDEAD, 0xBEEF), (0x0F0F, 0xF0F0)]
+              (0x5555, 0xAAAA), (0x0001, 0x8000), (0xDEAD, 0xBEEF), (0x0F0F, 0xF0F0),
+              (0x0000, 0x0000)]      # ninth frame: sigrok reports a word at the next WS edge
+
     line = i2s.I2sLine()
     host = await start(dut)
     pinctrl = pack_pinctrl_v1(out_base=2, out_count=1, set_base=0, set_count=2, shiftdir=1)
     await configure(host, program("i2s_tx.haay"), {0: (pack_clkdiv(*i2s.CLKDIV), pinctrl)})
     cocotb.start_soon(i2s_pad(dut, line))
     await send_paced(dut, host, 0, i2s.build(frames), 400)
-    await ClockCycles(dut.clk, 900 * 6)
+    await ClockCycles(dut.clk, 900 * 7)
     assert not tx_overflow(await host.reg_read(REG_STATUS), 0)
     write_vcd(os.path.join(SIGROK_OUT, "i2s_system.vcd"), line.edges, timescale_ns=25)
     got = line.decode()
@@ -1223,7 +1225,11 @@ async def test_spdif_via_spi(dut):
     cocotb.start_soon(ir_pad(dut, line))                 # records uo_out[0]
     # The chip takes one word per 7.8 us, SPI needs ~9 us for a pair of words: the host
     # writes two words per subframe period (15.6 us) by the clock, two pairs ahead at first.
-    words = spdif.build(samples)
+    # One lead-in frame (frame 191 of the previous block): the sigrok decoder spends the
+    # first subframe on clock recovery, so the block start (preamble B) comes after it. One
+    # lead-out frame: the decoder completes a subframe only when a following edge arrives.
+    stream = [(0x0000, 0x0000)] + samples + [(0x0000, 0x0000)]
+    words = spdif.build(stream, start_frame=191)
     t_next = get_sim_time(unit="ns")
     for i in range(0, len(words), 2):
         await host.tx_words(0, words[i:i + 2])
@@ -1232,11 +1238,16 @@ async def test_spdif_via_spi(dut):
             wait = t_next - get_sim_time(unit="ns")
             if wait > 0:
                 await Timer(round(wait * 1000), unit="ps")
-    await ClockCycles(dut.clk, 700 * 12)
+    await ClockCycles(dut.clk, 700 * 13)
     assert not tx_overflow(await host.reg_read(REG_STATUS), 0)
-    write_vcd(os.path.join(SIGROK_OUT, "spdif_system.vcd"), {"spdif": line.edges},
+    # The capture starts one sample before the first edge (as a trigger would): the sigrok
+    # decoder takes its clock from the first pulse widths and would count the idle time.
+    start_ns = line.edges[1][0] - 25.0
+    capture = [(0.0, 0)] + [(t - start_ns, v) for t, v in line.edges[1:]]
+    write_vcd(os.path.join(SIGROK_OUT, "spdif_system.vcd"), {"spdif": capture},
               timescale_ns=25)
     got = line.decode()
     dut._log.info(f"S/PDIF: {len(got)} subframes")
-    assert [g[1] for g in got] == [x for pair in samples for x in pair]
+    assert [g[1] for g in got] == [x for pair in stream for x in pair]
+    assert [g[0] for g in got] == ["M", "W", "B", "W"] + ["M", "W"] * 8
     assert line.errors == [], line.errors

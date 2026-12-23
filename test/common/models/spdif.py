@@ -30,12 +30,14 @@ def subframe_bits(audio, c, v=0, u=0):
     return bits + [sum(bits) & 1]
 
 
-def build(samples, channel_status=None):
-    """Words for stereo samples; subframe i has preamble B (i = 0), M (even) or W (odd).
+def build(samples, channel_status=None, start_frame=0):
+    """Words for stereo samples, the first one being frame start_frame of a block: the first
+    subframe of frame 0 has preamble B, of any other frame M, the second subframe W.
     channel_status: list of C bits per subframe (default 0)."""
     levels, last = [], 0
     for i, s in enumerate((x for pair in samples for x in pair)):
-        pre = PRE["B" if i == 0 else "M" if i % 2 == 0 else "W"]
+        block_start = (start_frame + i // 2) % 192 == 0
+        pre = PRE["W" if i % 2 else "B" if block_start else "M"]
         if last:
             pre = [1 - p for p in pre]
         levels += pre

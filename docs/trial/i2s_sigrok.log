@@ -1,0 +1,19 @@
+# sigrok-cli 0.7.2
+# sigrok-cli -I vcd -i test/sigrok_out/i2s_system.vcd -P i2s:sck=bclk:ws=ws:sd=sd -A i2s
+i2s-1: Left channel: 00008001
+i2s-1: Right channel: 00007ffe
+i2s-1: Left channel: 00000000
+i2s-1: Right channel: 0000ffff
+i2s-1: Left channel: 00001234
+i2s-1: Right channel: 0000abcd
+i2s-1: Left channel: 0000ffff
+i2s-1: Right channel: 00000000
+i2s-1: Left channel: 00005555
+i2s-1: Right channel: 0000aaaa
+i2s-1: Left channel: 00000001
+i2s-1: Right channel: 00008000
+i2s-1: Left channel: 0000dead
+i2s-1: Right channel: 0000beef
+i2s-1: Left channel: 00000f0f
+i2s-1: Right channel: 0000f0f0
+i2s-1: Left channel: 00000000
