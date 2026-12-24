@@ -60,4 +60,16 @@ Index | Protocol | Minimum scope | Independent decoder (sigrok)
 
 ## 4. Results
 
+### Draw (24 Dec 2026, 12:00 UTC)
+
+- Round 6756086, randomness
+  `1cbf7b5cdf191277999863f5773a6bd60d350ad2535c7c432b6093167bdd8e24`
+  (equal to SHA-256 of the round's signature, as the default chain defines it).
+- `python3 tools/trial_draw_2.py <randomness>` picks, in this order: **EM4100 RFID tag**,
+  **RC-6 infrared remote (mode 0)**, **NES controller**, **TDM audio**,
+  **LIN 2.x master**, **MDIO clause 22**.
+- Window: until 29 Dec 2026, 12:00 UTC.
+
+### Outcome
+
 To be filled after the window.
