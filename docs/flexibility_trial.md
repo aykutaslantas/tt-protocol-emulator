@@ -82,5 +82,45 @@ Each drawn protocol is classified as:
 - Window: until 24 Dec 2026, 12:00 UTC.
 
 
-To be filled after the window: protocol, class, program size, time spent, commits,
-toolchain fixes (if any), and what we learned.
+### Outcome
+
+All three protocols **passed**, with every criterion met within the window, as programs,
+host code, device models and tests only: nothing under `src/` changed, and the assembler
+and the ISS got no fix.
+
+| Protocol | Program | Words | Merged after the draw | ISS | RTL core | System (SPI) | sigrok | Gate level | Class |
+|---|---|---|---|---|---|---|---|---|---|
+| NEC infrared remote | `nec_tx.haay` | 9 | 1 h 29 min | pass | pass | pass | [`ir_nec`](trial/nec_sigrok.log) | pass | **PASS** |
+| I2S transmitter | `i2s_tx.haay` | 24 | 65 h 28 min | pass | pass | pass | [`i2s`](trial/i2s_sigrok.log) | pass | **PASS** |
+| S/PDIF transmitter | `spdif_tx.haay` | 9 | 65 h 28 min | pass | pass | pass | [`spdif`](trial/spdif_sigrok.log) | pass | **PASS** |
+
+Merge commits on `main`: NEC `bafa8e9`, I2S and S/PDIF `90fad70` (one branch). Gate level:
+the GDS run on `main` after `90fad70` finished before the window closed, 34 of 34
+whole-chip tests passing on the netlist, the three trial tests among them.
+
+### What we learned
+
+- **NEC.** One frame at the real 38 kHz carrier is 67.5 ms, 2.7 million clocks. The RTL
+  whole-chip test runs it in real time and its waveform is what sigrok decodes; at gate
+  level the same test runs the same program and words at CLKDIV 10 (35 times faster, the
+  model scales its times), because the real-time frame is too slow on the netlist.
+- **I2S.** A program mutation first passed: it moved the LRCLK change onto the BCLK rising
+  edge, where a receiver samples it, and the line model did not check that edge. The model
+  now reports any WS or SD change at the sampling edge. The program uses SET for BCLK and
+  LRCLK (24 words); side-set would make it shorter, which the scope did not require.
+- **S/PDIF.** A state machine has one scratch register, so biphase-mark coding (a bit test
+  and a bit counter at once) does not fit in the program: the host encodes every
+  half-cell, preambles and parity included, and the program shifts them out at 4.096 MHz.
+  That needs a word every 7.8 us from the host. In simulation the host writes by the
+  clock, too fast to poll STATUS in between; the MicroPython host library on the RP2350
+  cannot do this, it would need an SPI peripheral fed by DMA. We report this as a limit of
+  the host link, not of the chip. A review also found that the first rate test computed
+  32 kHz from a constant; it now measures the first and last edge on the pin.
+- **Independent decode.** sigrok's decoders agreed with our models on every value. Their
+  output format had to be read from their source (the I2S decoder prints samples as
+  `Left channel: 00008001`, the S/PDIF decoder shows a 16-bit sample in the top of its
+  24-bit field). The S/PDIF decoder's "Signal Bitrate" line is estimated from one pulse
+  at the capture's 25 ns resolution, so it reads 2.000 instead of 2.048 Mbit/s; the rate
+  is checked by the ISS test instead: 32 kHz within 0.1 %.
+
+Round 2 of the trial: [flexibility_trial_2.md](flexibility_trial_2.md).

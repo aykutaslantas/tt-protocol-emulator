@@ -1,9 +1,8 @@
 # Protocol support
 
 This document lists the protocols the chip supports, how strong the evidence for each one
-is, and which protocols are possible, planned or out of reach with the frozen hardware
-(tag `rtl-freeze`). It is the plan for the remaining work and the source for the
-write-up.
+is, and which protocols are possible or out of reach with the frozen hardware (tag
+`rtl-freeze`). It is the source for the [write-up](writeup.md).
 
 Hardware limits that decide most of what follows (details in `docs/isa.md`):
 
@@ -41,6 +40,10 @@ in CI.
 | PS/2 host (device to host, host to device) | `ps2_host` | **1** | `test_ps2.py`: devices at 10 and 16.7 kHz, DATA changing 5 us after the edge, CLKDIV 40 and 400; parity error and RX overflow visible; commands with ACK and 0xFA answer; no ACK; inhibit >= 100 us; interrupted frame resent | `test_ps2.py`: receive at 16.7 kHz with worst-case DATA timing and a parity error; command with ACK and answer, inhibit measured (128 us); no ACK; interrupted frame resent | `test_lockstep.py` | `test_ps2_via_spi`, `test_ps2_interrupt_via_spi` (fast tick) |
 | JTAG master (IEEE 1149.1) | `jtag` | **1** | `test_jtag.py`: IDCODE at CLKDIV 1, 2, 8; IR capture and BYPASS; USER register write/read; chain of two TAPs; ten IDCODE reads in one stream; padding in Test-Logic-Reset; TCK timing; TMS/TDI setup and hold measured; TDO output delay tolerance | `test_jtag.py`: IDCODE with TCK timing and setup/hold, USER register at CLKDIV 8, chain of two TAPs | `test_lockstep.py` | `test_jtag_chain_via_spi` (CLKDIV 1, TCK 6.67 MHz) |
 | SWD host (Arm Serial Wire Debug) | `swd` | **1** | `test_swd.py`: line reset, JTAG-to-SWD switch, DPIDR at CLKDIV 1, 2, 8; DP write/read, posted AP access, WAIT, FAULT, parity; SWCLK timing; target output delay tolerance | `test_swd.py`: DPIDR with SWCLK timing at CLKDIV 1, DP/AP access with WAIT at CLKDIV 8 | `test_lockstep.py` | `test_swd_via_spi` (CLKDIV 1, SWCLK 5 MHz) |
+| CAN 2.0A transmitter (host-encoded) | `can_tx` | **1** | `test_can.py`: frames with 0-8 data bytes, two frames back to back, bit rate, a stuff bit right after the CRC; CRC-15 against its published check value | `test_can.py`: frames at 500 kbit/s | `test_lockstep.py` | `test_can_tx_via_spi` |
+| NEC infrared remote (flexibility trial) | `nec_tx` | **1** | `test_nec.py`: frames and repeat codes; 38 kHz carrier period and duty; word and program mutations | `test_nec.py`: frame and repeat code (CLKDIV 10) | `test_lockstep.py` | `test_nec_ir_via_spi` (real 38 kHz in RTL, CLKDIV 10 at gate level); [sigrok `ir_nec`](trial/nec_sigrok.log) |
+| I2S transmitter (flexibility trial) | `i2s_tx` | **1** | `test_i2s.py`: eight stereo frames without a gap, 48 kHz, LRCLK one BCLK before the MSB, program mutations | `test_i2s.py`: eight frames | `test_lockstep.py` | `test_i2s_via_spi`; [sigrok `i2s`](trial/i2s_sigrok.log) |
+| S/PDIF transmitter (flexibility trial) | `spdif_tx` | **1** | `test_spdif.py`: 16 subframes, preambles B/M/W, parity, channel status, 32 kHz measured on the pin, word and program mutations | `test_spdif.py`: subframes | `test_lockstep.py` | `test_spdif_via_spi` (host writes by the clock); [sigrok `spdif`](trial/spdif_sigrok.log) |
 
 Lockstep (`test/lockstep/`) runs every program in `tools/programs/` against the
 ISS with random pins and host traffic, without device models. It checks that RTL and
@@ -50,6 +53,8 @@ Fast tick: the 1-Wire, CEC and PS/2 programs depend only on the tick, and a mess
 milliseconds. Their system tests run at a smaller CLKDIV (4 instead of 40 for 1-Wire,
 50 instead of 2000 for CEC, 4 instead of 40 for PS/2) and the device model sees time scaled by the same factor, so
 the gate-level run stays short. The real CLKDIV values run in the RTL core tests.
+The NEC system test runs the real 38 kHz carrier in RTL (one frame is 2.7 million clocks)
+and CLKDIV 10 at gate level, with the same program and words.
 
 ## 3. Resources and speed
 
@@ -75,6 +80,10 @@ system clock.
 | `ps2_host` | 23 | 2 | - | device clock 10-16.7 kHz, CLKDIV 40 (1 us tick) | open drain; entry points `rx` and `tx`; the host checks start, stop and parity; after a command one word: 0x7FFFFFFF ACK, 0xFFFFFFFF no ACK |
 | `jtag` | 12 | 4 | 6 | TCK 6.67 MHz at CLKDIV 1 (tested in ISS, core and system simulation) | 16 TCK cycles per host word, TDO bits in the RX word; the target must change TDO within 25 ns of the falling edge at CLKDIV 1 (150 ns at CLKDIV 2, 900 ns at CLKDIV 8) |
 | `swd` | 11 | 2 | 8 | SWCLK 5 MHz at CLKDIV 1 (tested in ISS, core and system simulation) | 1..32 SWCLK cycles per host word, samples in the RX word; the target must drive SWDIO within 75 ns of the rising edge at CLKDIV 1 (250 ns at CLKDIV 2, 1300 ns at CLKDIV 8) |
+| `can_tx` | 7 | 1 | 8 | 500 kbit/s at CLKDIV 10 | the host computes CRC-15 and the stuff bits and writes 2..27 bits per word |
+| `nec_tx` | 9 | 1 | - | 38 kHz carrier, 1/3 duty, at CLKDIV 350 + 225/256 | one host word per (mark, space) pair; any pulse-distance IR protocol |
+| `i2s_tx` | 24 | 3 | 6 | BCLK 1.536 MHz, 48 kHz stereo at CLKDIV 4 + 87/256 | one host word per 16-bit stereo frame |
+| `spdif_tx` | 9 | 1 | 2 per half-cell | 32 kHz exactly (4.096 MHz half-cells) at CLKDIV 4 + 226/256 | the host writes biphase-mark half-cells, 32 per word; it must supply a word every 7.8 us |
 
 Programs that fit together in the 64 words, one per SM:
 
@@ -139,19 +148,21 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 | Pulse and frequency measurement | 1 | `pulse_capture.haay` (9 words): `in cnt` at both edges of one input; the differences are the high time, low time and period in clocks (25 ns), modulo 2^24. Exact at CLKDIV 1 for pulses of at least 4 clocks high and 3 low. ISS: `test_pulse_capture.py`; RTL core: `test_pulse_capture.py`, including two SMs on one time axis and the counter wrap; lockstep; system: `test_pulse_capture_via_spi` (shortest pulses, input on a uio pin) |
 | Time-stamped protocol sniffer | 1 | `uart_sniff.haay` (11 words): one word per UART byte, `[31:24]` the byte and `[23:0]` the cycle counter one tick after the start bit, with the bit timing of `uart_rx_wrap.haay`. Several SMs listen to several lines and the host merges their words by time; start bits more than one tick apart are always in order. ISS: `test_uart_sniff.py`; RTL core: `test_uart_sniff.py` (both directions of a link, merged across the counter wrap); lockstep; system: `test_uart_sniff_via_spi` (both directions of a link at 115200 baud, two start bits 30 clocks apart stay in order) |
 | Reprogramming while running | 1 | IMEM writes while other SMs run (isa.md 3.2); covered by lockstep |
+| Real devices | 1 | On a Zybo Z7-20 FPGA, the unchanged RTL read five I2C sensors and ran I2C, SPI, UART TX and UART RX on four SMs at once ([fpga.md](fpga.md)) |
+| Protocols drawn at random after the freeze | 1 | A public random number picked NEC infrared, I2S and S/PDIF from a list committed in advance; all three were written for the frozen chip within 72 hours ([flexibility_trial.md](flexibility_trial.md)) |
 
 ## 5. Order of work
 
-1. Done: system tests for UART, SPI and I2C (the required protocols are tier 1, with
-   gate-level evidence); SPI modes 1-3; I2C Fast-mode with measured bus timing; side-set
-   programs; pulse measurement and time-stamped sniffer; system tests for 1-Wire, WS2812,
-   CEC, `pulse_capture` and `uart_sniff` (tier 1); concurrent system test (UART TX + RX + SPI +
-   I2C).
-2. Done: PS/2 and JTAG (tier 1).
-3. Formal checks with SymbiYosys (FIFO, CS hold, side-set at issue).
-4. FPGA run of the required protocols against real devices.
-5. Analysis for USB low-speed TX and CAN; programs where the analysis shows they fit.
+1. Done before the freeze (9 December): UART, SPI and I2C at tier 1 with gate-level
+   evidence; the concurrent system test of the required protocols.
+2. Done after the freeze, as programs only: SPI modes 1-3; I2C Fast-mode with measured bus
+   timing; side-set programs; pulse measurement and the time-stamped sniffer; system tests
+   for 1-Wire, WS2812, CEC; PS/2, JTAG, SWD and CAN TX.
+3. Done: formal proofs with SymbiYosys and netlist equivalence with eqy
+   ([formal.md](formal.md)).
+4. Done: FPGA run against real devices ([fpga.md](fpga.md)).
+5. Done: the flexibility trial, three protocols drawn at random
+   ([flexibility_trial.md](flexibility_trial.md)).
 
-The RTL is frozen. A protocol that turns out to need a hardware change is documented
-here with the reason; a change is considered only for a required protocol and only
-until 20 December 2026.
+The RTL is frozen. A protocol that would need a hardware change is documented here with
+the reason.
