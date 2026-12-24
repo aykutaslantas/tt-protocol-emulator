@@ -1,0 +1,16 @@
+# sigrok-cli 0.7.2
+# sigrok-cli -I vcd -i test/sigrok_out/lin_system.vcd -P uart:rx=bus:baudrate=19200,lin:version=2 -A lin
+lin-1: Break condition
+lin-1: Sync
+lin-1: ID: 10 Parity: 1 (ok)
+lin-1: Data: 0x12
+lin-1: Data: 0x34
+lin-1: Checksum: 0x69
+lin-1: Break condition
+lin-1: Sync
+lin-1: ID: 2A Parity: 1 (ok)
+lin-1: Data: 0x00
+lin-1: Data: 0xFF
+lin-1: Data: 0x55
+lin-1: Data: 0xA5
+lin-1: Checksum: 0x9A
