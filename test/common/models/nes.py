@@ -3,7 +3,8 @@
 nes.py - NES standard controller model and the host-side decoding for nes_pad.haay.
 
 Source: the controller is a CD4021B 8-stage parallel-in, serial-out static shift register
-(Texas Instruments CD4021B data sheet). While P/S (the console's LATCH) is high the eight
+(behaviour of the part, TI CD4021B data sheet; button wiring and read order as commonly
+published for the standard controller). While P/S (the console's LATCH) is high the eight
 inputs are loaded; with P/S low every rising edge of CLOCK shifts by one stage. Each button
 pulls its input low when pressed (pull-ups otherwise), wired in the order A, B, Select,
 Start, Up, Down, Left, Right, A nearest the output. The serial input is grounded, so after
@@ -21,7 +22,7 @@ Pad model:
 
 CLKDIV = 40                               # 40 MHz: 1 tick = 1 us
 BUTTONS = ("A", "B", "Select", "Start", "Up", "Down", "Left", "Right")
-DELAY_NS = 400                            # above the 4021's propagation delay
+DELAY_NS = 400                            # DATA follows an edge this much later
 LATCH_NS, HALF_NS, TOL = 12_000, 6_000, 0.05
 
 
