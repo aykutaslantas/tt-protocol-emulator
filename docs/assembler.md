@@ -223,7 +223,7 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `i2c_master_v2.haay` | `i2c_master.haay` with side-set for SCL (open drain) and wrap: 9 ticks per bit | 19 |
 | `pulse_capture.haay` | Time stamps of both edges of one input (`in cnt`): pulse width, period, duty | 9 |
 | `ps2_host.haay` | PS/2 host: frames from the device, command bytes to it with inhibit, request to send and ACK | 23 |
-| `swd.haay` | SWD host: one command word drives or releases SWDIO for 1..32 SWCLK cycles; request, ACK, data and parity are sequences of commands | 11 |
+| `swd.haay` | SWD host: one command word drives or releases SWDIO for 1..32 SWCLK cycles; request, ACK, data and parity are sequences of commands. Also runs MDIO clause 22 with other command words (CLKDIV 3) | 11 |
 | `jtag.haay` | JTAG master: 16 TCK cycles per host word (TDI, TMS), TDO into the RX word; IDCODE, IR and DR scans, daisy chains | 12 |
 | `uart_sniff.haay` | UART sniffer: `uart_rx_wrap.haay` with a time stamp (`in cnt`) in each byte's word | 11 |
 

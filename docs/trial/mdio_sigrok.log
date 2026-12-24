@@ -1,0 +1,292 @@
+# sigrok-cli 0.7.2
+# sigrok-cli -I vcd -i test/sigrok_out/mdio_system.vcd -P mdio:mdc=mdc:mdio=mdio -A mdio
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: PRE #32
+mdio-1: 0
+mdio-1: 1
+mdio-1: ST (Clause 22)
+mdio-1: 1
+mdio-1: 0
+mdio-1: OP: READ
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: PHYAD: 01
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 0
+mdio-1: REGAD: 02
+mdio-1: 1
+mdio-1: 0
+mdio-1: TA
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 0
+mdio-1: 0
+mdio-1: DATA: 001C
+mdio-1: READ:  001C PHYAD: 01 REGAD: 02
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: PRE #32
+mdio-1: 0
+mdio-1: 1
+mdio-1: ST (Clause 22)
+mdio-1: 1
+mdio-1: 0
+mdio-1: OP: READ
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: PHYAD: 01
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 1
+mdio-1: REGAD: 03
+mdio-1: 1
+mdio-1: 0
+mdio-1: TA
+mdio-1: 1
+mdio-1: 1
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 0
+mdio-1: 1
+mdio-1: 0
+mdio-1: 1
+mdio-1: DATA: C915
+mdio-1: READ:  C915 PHYAD: 01 REGAD: 03
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: PRE #32
+mdio-1: 0
+mdio-1: 1
+mdio-1: ST (Clause 22)
+mdio-1: 0
+mdio-1: 1
+mdio-1: OP: WRITE
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: PHYAD: 01
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 0
+mdio-1: 0
+mdio-1: REGAD: 04
+mdio-1: 1
+mdio-1: 0
+mdio-1: TA
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: DATA: 01E1
+mdio-1: WRITE: 01E1 PHYAD: 01 REGAD: 04
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: IDLE #1
+mdio-1: PRE #32
+mdio-1: 0
+mdio-1: 1
+mdio-1: ST (Clause 22)
+mdio-1: 1
+mdio-1: 0
+mdio-1: OP: READ
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: PHYAD: 01
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 0
+mdio-1: 0
+mdio-1: REGAD: 04
+mdio-1: 1
+mdio-1: 0
+mdio-1: TA
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 1
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 0
+mdio-1: 1
+mdio-1: DATA: 01E1
+mdio-1: READ:  01E1 PHYAD: 01 REGAD: 04

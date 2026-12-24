@@ -1256,3 +1256,58 @@ async def test_spdif_via_spi(dut):
     assert [g[1] for g in got] == [x for pair in stream for x in pair]
     assert [g[0] for g in got] == ["M", "W", "B", "W"] + ["M", "W"] * 8
     assert line.errors == [], line.errors
+
+
+# ======================================================================
+# MDIO clause 22 (flexibility trial, round 2): swd.haay unchanged, CLKDIV 3 (MDC 1.67 MHz).
+# MDC on uo_out[0], MDIO on uio[0] (pull-up). PHY model: test/common/models/mdio.py
+# ======================================================================
+from models import mdio                                                  # noqa: E402
+
+
+async def mdio_pads(dut, phy, trace):
+    """Every clock: MDC and MDIO to the PHY, the line value to uio_in[0]; the changes of both
+    wires go to trace."""
+    prev = (None, None)
+    while True:
+        t = get_sim_time(unit="ns")
+        mdc = int(dut.uo_out.value) & 1
+        driven = (int(dut.uio_out.value) & 1) if int(dut.uio_oe.value) & 1 else None
+        out = phy.step(t, mdc, driven)
+        line = driven if driven is not None else (1 if out is None else out)
+        dut.uio_in.value = line
+        for name, old, new in zip(("mdc", "mdio"), prev, (mdc, line)):
+            if new != old:
+                trace[name].append((t, new))
+        prev = (mdc, line)
+        await FallingEdge(dut.clk)
+
+
+@cocotb.test(timeout_time=20, timeout_unit="ms")
+async def test_mdio_via_spi(dut):
+    """MDIO, whole chip: read the PHY ID registers, write a register and read it back. The
+    PHY's output is valid 300 ns after the rising edge (the latest allowed). Both wires are
+    written to sigrok_out/mdio_system.vcd for tools/sigrok_decode.sh."""
+    phy = mdio.MdioPhy(1, {2: 0x001C, 3: 0xC915, 4: 0x0000})
+    trace = {"mdc": [], "mdio": []}
+    host = await start(dut)
+    pinctrl = pack_pinctrl_v1(out_base=8, out_count=1, set_base=0, set_count=1,
+                              shiftdir=0, in_base=8, in_shiftdir=0)
+    await configure(host, program("swd.haay"), {0: (pack_clkdiv(mdio.CLKDIV), pinctrl)})
+    cocotb.start_soon(mdio_pads(dut, phy, trace))
+
+    async def read(reg):
+        rx = await transact(host, 0, mdio.read(1, reg), 3)
+        return mdio.read_value(rx[-1])
+
+    ids = [await read(2), await read(3)]
+    dut._log.info(f"PHY ID {ids[0]:#06x} {ids[1]:#06x}")
+    assert ids == [0x001C, 0xC915]
+    await transact(host, 0, mdio.write(1, 4, 0x01E1), 4)
+    assert await read(4) == 0x01E1
+    t0 = trace["mdc"][0][0]
+    write_vcd(os.path.join(SIGROK_OUT, "mdio_system.vcd"),
+              {k: [(t - t0, v) for t, v in e] for k, e in trace.items()}, timescale_ns=25)
+    assert phy.log == [("read", 2, 0x001C), ("read", 3, 0xC915), ("write", 4, 0x01E1),
+                       ("read", 4, 0x01E1)]
+    assert phy.errors == [], phy.errors
