@@ -15,8 +15,19 @@ case "$name" in
         pd="ir_nec:ir=ir:cd_freq=38000:polarity=active-high"
         ann=ir_nec
         expect="Address: 0x5A|Address#: 0xA5|Command: 0x3C|Command#: 0xC3" ;;
+    i2s)
+        in=test/sigrok_out/i2s_system.vcd
+        pd="i2s:sck=bclk:ws=ws:sd=sd"
+        ann=i2s
+        expect="Left channel: 00008001|Right channel: 00007ffe|Left channel: 00001234|Right channel: 0000abcd|Left channel: 0000dead|Right channel: 0000beef|Left channel: 00000f0f|Right channel: 0000f0f0" ;;
+    spdif)
+        in=test/sigrok_out/spdif_system.vcd
+        pd="spdif:data=spdif"
+        ann=spdif
+        # audio = the 24-bit sample field: the 16 bits are in its upper part
+        expect="Preamble B|Preamble M|Preamble W|Audio 0x800100|Audio 0x7ffe00|Audio 0x123400|Audio 0xabcd00|Audio 0xdead00|Audio 0xbeef00|Audio 0xf0f00|Audio 0xf0f000" ;;
     *)
-        echo "usage: $0 nec" >&2
+        echo "usage: $0 nec|i2s|spdif" >&2
         exit 2 ;;
 esac
 mkdir -p docs/trial
@@ -32,7 +43,7 @@ IFS='|'
 for line in $expect; do
     grep -qF ": $line" "$log" || { echo "MISSING: $line"; status=1; }
 done
-if grep -qiE "warning|error" "$log"; then
+if grep -qiE "warning|error|unknown" "$log"; then
     echo "decoder reported a warning or an error"
     status=1
 fi

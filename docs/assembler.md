@@ -213,6 +213,8 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `ws2812.haay` | WS2812 LED chain driver, 889 kHz, 24 bits per LED | 14 |
 | `onewire.haay` | 1-Wire master, standard speed: reset/presence, byte write and read | 25 |
 | `can_tx.haay` | CAN 2.0A transmit: the host writes the finished bit sequence (CRC-15, stuffing); the program sets the bit rate (500 kbit/s at CLKDIV 10) | 7 |
+| `i2s_tx.haay` | I2S transmitter: one host word per 16-bit stereo frame; BCLK, LRCLK and SD in standard I2S (48 kHz at CLKDIV 4 + 87/256) | 24 |
+| `spdif_tx.haay` | S/PDIF transmitter: a fixed-rate half-cell stream, 32 per host word; the host builds the biphase-mark subframes (32 kHz at CLKDIV 4 + 226/256) | 9 |
 | `nec_tx.haay` | Infrared remote transmit: one host word per (mark, space) pair; 38 kHz carrier with 1/3 duty at CLKDIV 350 + 225/256 (flexibility trial) | 9 |
 | `cec.haay` | HDMI-CEC initiator: start bit, data blocks with EOM and ACK | 20 |
 | `uart_tx_wrap.haay` | `uart_tx.haay` with wrap instead of the closing `jmp` (one tick less per byte) | 10 |
