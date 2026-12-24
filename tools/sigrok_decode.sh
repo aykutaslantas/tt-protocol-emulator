@@ -26,8 +26,13 @@ case "$name" in
         ann=spdif
         # audio = the 24-bit sample field: the 16 bits are in its upper part
         expect="Preamble B|Preamble M|Preamble W|Audio 0x800100|Audio 0x7ffe00|Audio 0x123400|Audio 0xabcd00|Audio 0xdead00|Audio 0xbeef00|Audio 0xf0f00|Audio 0xf0f000" ;;
+    mdio)
+        in=test/sigrok_out/mdio_system.vcd
+        pd="mdio:mdc=mdc:mdio=mdio"
+        ann=mdio
+        expect="READ:  001C PHYAD: 01 REGAD: 02|READ:  C915 PHYAD: 01 REGAD: 03|WRITE: 01E1 PHYAD: 01 REGAD: 04|READ:  01E1 PHYAD: 01 REGAD: 04" ;;
     *)
-        echo "usage: $0 nec|i2s|spdif" >&2
+        echo "usage: $0 nec|i2s|spdif|mdio" >&2
         exit 2 ;;
 esac
 mkdir -p docs/trial
@@ -43,7 +48,7 @@ IFS='|'
 for line in $expect; do
     grep -qF ": $line" "$log" || { echo "MISSING: $line"; status=1; }
 done
-if grep -qiE "warning|error|unknown" "$log"; then
+if grep -qiE "warning|error|unknown|invalid|illegal|short" "$log"; then
     echo "decoder reported a warning or an error"
     status=1
 fi
