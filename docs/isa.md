@@ -1141,7 +1141,7 @@ framing-error path.
 
 ---
 
-## 11. Planned changes (ISA v2)
+## 11. Not in this chip: candidates for a next version
 
 Program wrap (Section 3.8), side-set (Section 3.9), `release_on_disable` (Section 3.6) and
 the shared cycle counter (Section 5.3) are the first ISA v2 changes. The RTL and the tools
@@ -1149,9 +1149,10 @@ implement them: the assembler's `.wrap_target`, `.wrap` and `.side_set` directiv
 EXECCTRL value and `in cnt` reads the counter ([assembler.md](assembler.md)), and the
 instruction set simulator models all four ([iss.md](iss.md)).
 
-The following changes are still planned. Until they are implemented, the RTL, the tools and
-all programs follow this document.
+The changes below are not in this chip: the RTL was frozen on 9 December (tag
+`rtl-freeze`) and the RTL, the tools and all programs follow the rest of this document. They
+are kept as candidates for a next version.
 
-| Area | ISA v1 behaviour | Planned for ISA v2 |
+| Area | Behaviour in this chip | Candidate for a next version |
 |------|------------------|--------------------|
 | `IN pins` (Section 5.3) | Pins above 15 read as 0. | Pins wrap modulo 16 (the source is rotated by `in_base`), consistent with a relative `WAIT`. |

@@ -157,11 +157,16 @@ The program:
 This is the same sequence that the system test `test_uart_via_spi` (`test/test.py`) runs on
 the RTL and on the gate-level netlist.
 
-**More programs.** `test/common/protoemu.py` contains a UART receiver (16x oversampling,
-back-to-back frames), an SPI master (mode 0, CS handling) and an I2C master (START, STOP,
-byte write and read with ACK, clock stretching), each with its PINCTRL settings and host
-data format. Their simulation tests are in `test/sm/` and `test/core/`; run all tests with
-`make` in each test directory.
+**More programs.** `tools/programs/` holds 24 programs (UART, SPI modes 0-3, I2C at 100
+and 400 kHz, 1-Wire, WS2812, HDMI-CEC, PS/2, JTAG, SWD, CAN TX, NEC infrared, I2S, S/PDIF,
+pulse measurement, a time-stamped sniffer). Each header gives the PINCTRL and CLKDIV
+settings and the host word format; `docs/protocols.md` lists them with their evidence.
+Assemble one with `python tools/asm.py tools/programs/<name>.haay`. The MicroPython library
+in `host/` wraps the frames above.
+
+**Without the demo board.** Any SPI master can be the host. We used the Zynq processor of
+a Zybo Z7-20 FPGA board, with the chip's RTL in the FPGA, and a PC script that sends the
+same frames over USB (`fpga/host/zybo_bridge.py`, [fpga.md](fpga.md)).
 
 ## External hardware
 
