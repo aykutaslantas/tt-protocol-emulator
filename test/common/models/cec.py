@@ -1,25 +1,25 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-cec.py - HDMI-CEC follower modeli: hatti cozer, kendine gelen bloklara ACK verir,
-initiator zamanlamasini denetler.
+cec.py - HDMI-CEC follower model: decodes the line, ACKs blocks addressed to it,
+checks the initiator timing.
 
-Hat open-drain ve pull-up'li. Model zamanla ilerler: her ornekte hattin seviyesini alir,
-hatti cekip cekmedigini dondurur.
+The line is open-drain with a pull-up. The model advances in time: it takes the line level
+at each sample and returns whether it pulls the line.
 
     dev = CecFollower(address=0)
     pull = dev.step(t_ns, line)
-    dev.frames      # tamamlanan mesajlar: CecFrame(initiator, destination, data, acks)
-    dev.errors      # zamanlama ihlalleri (zaman, aciklama)
+    dev.frames      # completed messages: CecFrame(initiator, destination, data, acks)
+    dev.errors      # timing violations (time, description)
 
-Bir mesaj: start biti, sonra bloklar. Her blok 10 bit, MSB once: 8 bit veri, EOM
-(1 = son blok), ACK. Ilk blok header: [7:4] initiator, [3:0] destination.
-ACK: initiator 1 gonderir. Dogrudan adreslenen follower hatti 1.5 ms'ye kadar dusuk
-tutar (ACK = 0). Broadcast'te (destination 15) follower hatti cekmez; 0, reddetmek demektir.
+A message: a start bit, then blocks. Each block is 10 bits, MSB first: 8 data bits, EOM
+(1 = last block), ACK. The first block is the header: [7:4] initiator, [3:0] destination.
+ACK: the initiator sends 1. A directly addressed follower holds the line low for up to
+1.5 ms (ACK = 0). On broadcast (destination 15) the follower does not pull the line; 0 means reject.
 
-Zamanlama (ms), denetlenen sinirlar:
-  start biti : dusuk 3.5..3.9, periyot 4.3..4.7
-  veri biti  : dusuk 0.4..0.8 (1) ya da 1.3..1.7 (0), periyot 2.05..2.75
-  follower biti dusen kenardan 1.05 ms sonra ornekler; ACK icin 1.5 ms dusuk tutar.
+Timing (ms), the limits that are checked:
+  start bit : low 3.5..3.9, period 4.3..4.7
+  data bit  : low 0.4..0.8 (1) or 1.3..1.7 (0), period 2.05..2.75
+  the follower samples the bit 1.05 ms after the falling edge; holds low 1.5 ms for ACK.
 """
 
 from dataclasses import dataclass, field
@@ -44,22 +44,22 @@ def _inside(t, window):
 class CecFrame:
     initiator: int
     destination: int
-    data: list = field(default_factory=list)     # header'dan sonraki byte'lar
-    acks: list = field(default_factory=list)     # her blogun ACK biti (hatta orneklenen)
+    data: list = field(default_factory=list)     # bytes after the header
+    acks: list = field(default_factory=list)     # ACK bit of each block (sampled on the line)
 
 
 class CecFollower:
     def __init__(self, address, ack=True):
         self.address = address
-        self.ack = ack                   # False: hic ACK vermez (cihaz mesgul/yok gibi)
+        self.ack = ack                   # False: never ACKs (as if the device were busy/absent)
         self.frames = []
         self.errors = []
         self._line = 1
-        self._fall = None                # son dusen kenar
-        self._after_start = False        # siradaki dusen kenar start bitinden sonraki ilk bit
+        self._fall = None                # last falling edge
+        self._after_start = False        # the next falling edge is the first bit after the start
         self._sample_at = None
         self._pull_until = None
-        self._bits = None                # None: start biti beklenir
+        self._bits = None                # None: waiting for a start bit
         self._blocks = []
         self._acks = []
 
@@ -94,7 +94,7 @@ class CecFollower:
             return
         self._sample_at = t + SAMPLE_AT
         if len(self._bits) == 9 and self._acks_this_block():
-            self._pull_until = t + ACK_LOW       # ACK: hatti 1.5 ms'ye kadar tut
+            self._pull_until = t + ACK_LOW       # ACK: hold the line for up to 1.5 ms
 
     def _rising(self, t):
         if self._fall is None:
@@ -138,7 +138,7 @@ class CecFollower:
             header = self._blocks[0]
             self.frames.append(CecFrame(header >> 4, header & 0xF,
                                         self._blocks[1:], list(self._acks)))
-            self._bits = None                    # yeni start biti beklenir
+            self._bits = None                    # waiting for a new start bit
 
     def _error(self, t, text):
         self.errors.append((t, text))

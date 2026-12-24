@@ -1,28 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-ws2812.py - WS2812 LED zinciri modeli: tek veri hattini cozer ve zamanlamayi denetler.
+ws2812.py - WS2812 LED chain model: decodes the single data line and checks the timing.
 
-Protokol (tek tel, 800 kHz):
-  - Her bit bir yuksek darbe ve onu izleyen dusuk sureden olusur; deger yuksek darbenin
-    genisliginden anlasilir.
-  - Her LED 24 bit alir (G, R, B; MSB once), gerisini zincirde sonrakine iletir.
-  - Hat RESET_NS'ten uzun dusuk kalinca LED'ler aldiklari renkleri gosterir (latch).
+Protocol (single wire, 800 kHz):
+  - Each bit is a high pulse followed by a low time; the value is told by the width of
+    the high pulse.
+  - Each LED takes 24 bits (G, R, B; MSB first) and passes the rest on down the chain.
+  - When the line stays low longer than RESET_NS, the LEDs show the colors they got (latch).
 
-Nominal zamanlama ve tolerans (ns):
-  0 biti: yuksek 400 +- 150, dusuk 850 +- 150
-  1 biti: yuksek 800 +- 150, dusuk 450 +- 150
-  reset : dusuk >= 50 000
+Nominal timing and tolerance (ns):
+  0 bit: high 400 +- 150, low 850 +- 150
+  1 bit: high 800 +- 150, low 450 +- 150
+  reset: low >= 50 000
 
-Kullanim (framework'ten bagimsiz):
+Usage (framework-independent):
     chain = Ws2812Chain(n_leds=3)
-    chain.edge(t_ns, level)      # hat her degistiginde
-    chain.finish(t_ns)           # yakalama bitti
-    chain.frames                 # her latch icin piksel listesi: [0xGGRRBB, ...]
-    chain.leds                   # son latch'te ilk n_leds LED'in rengi
-    chain.errors                 # zamanlama ihlalleri (zaman ve aciklama)
-    chain.pulses                 # her bitin (yukselen kenar zamani, yuksek sure)
+    chain.edge(t_ns, level)      # on every line change
+    chain.finish(t_ns)           # capture is over
+    chain.frames                 # pixel list for each latch: [0xGGRRBB, ...]
+    chain.leds                   # color of the first n_leds LEDs at the last latch
+    chain.errors                 # timing violations (time and description)
+    chain.pulses                 # for each bit (rising edge time, high width)
 
-cocotb ile:
+With cocotb:
     cocotb.start_soon(monitor(dut.uo_out, 0, chain))
 """
 
@@ -51,24 +51,24 @@ RESET_NS = 50_000
 
 
 class Ws2812Chain:
-    """Bir veri hattina bagli LED zinciri. Hat baslangicta dusuk kabul edilir."""
+    """An LED chain attached to one data line. The line is assumed low at the start."""
 
     def __init__(self, n_leds=None, reset_ns=RESET_NS):
         self.n_leds = n_leds
         self.reset_ns = reset_ns
-        self.frames = []          # her latch: o ana kadar alinan pikseller
-        self.errors = []          # (t_ns, aciklama)
-        self.pulses = []          # (yukselen kenar, yuksek sure), ns
-        self._bits = []           # son latch'ten beri alinan bitler
+        self.frames = []          # at each latch: the pixels received so far
+        self.errors = []          # (t_ns, description)
+        self.pulses = []          # (rising edge, high width), ns
+        self._bits = []           # bits received since the last latch
         self._level = 0
-        self._rise = None         # son yukselen kenarin zamani
-        self._fall = None         # son dusen kenarin zamani
-        self._last_bit = None     # dusuk suresi henuz denetlenmemis son bit
+        self._rise = None         # time of the last rising edge
+        self._fall = None         # time of the last falling edge
+        self._last_bit = None     # last bit whose low time has not been checked yet
 
     # ------------------------------------------------------------------
     @property
     def leds(self):
-        """Son latch'te zincirin ilk n_leds LED'inin rengi (n_leds yoksa hepsi)."""
+        """Color of the first n_leds LEDs of the chain at the last latch (all if no n_leds)."""
         if not self.frames:
             return []
         frame = self.frames[-1]
@@ -85,7 +85,7 @@ class Ws2812Chain:
             self._falling(t_ns)
 
     def finish(self, t_ns):
-        """Yakalama sonu: hat yeterince dusuk kaldiysa bekleyen bitler latch edilir."""
+        """End of capture: if the line stayed low long enough, pending bits are latched."""
         if self._level == 0 and self._fall is not None and t_ns - self._fall >= self.reset_ns:
             self._latch(t_ns)
 
@@ -105,7 +105,7 @@ class Ws2812Chain:
 
     def _falling(self, t):
         self._fall = t
-        if self._rise is None:            # hat yuksek basladi: ilk darbe yarim
+        if self._rise is None:            # the line started high: the first pulse is half
             return
         high = t - self._rise
         self.pulses.append((self._rise, high))
@@ -139,17 +139,17 @@ class Ws2812Chain:
 
 
 # ======================================================================
-# cocotb sarmalayicisi
+# cocotb wrapper
 # ======================================================================
 async def monitor(signal, bit, chain):
-    """signal'in bit'inci bitini izler, her degisimi chain.edge'e verir (zaman: ns).
-    cocotb.start_soon(monitor(dut.uo_out, 0, chain)) ile baslatilir."""
+    """Watches bit number `bit` of the signal, gives every change to chain.edge (time: ns).
+    Started with cocotb.start_soon(monitor(dut.uo_out, 0, chain))."""
     from cocotb.triggers import ValueChange
     from cocotb.utils import get_sim_time
 
     def level():
-        # Bus'in baska bir biti X/Z olabilir: sadece izlenen bitin karakterine bak
-        text = str(signal.value)                  # MSB once
+        # Another bit of the bus may be X/Z: look only at the character of the watched bit
+        text = str(signal.value)                  # MSB first
         return 1 if text[len(text) - 1 - bit] == "1" else 0
 
     chain.edge(get_sim_time(unit="ns"), level())

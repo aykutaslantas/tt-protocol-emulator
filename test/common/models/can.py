@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-can.py - CAN 2.0A (11 bit ID) frame uretici ve cozucu model; framework'ten bagimsiz.
+can.py - CAN 2.0A (11 bit ID) frame generator and decoder model; framework-independent.
 
-Host tarafi: build_frame(id, data) bit dizisini (SOF..IFS, stuffing ve CRC-15 dahil) uretir,
-words(bits) can_tx.haay'nin host word'lerine boler.
-Model tarafi: CanBus.step(t_ns, level) hat seviyesini izler; decode() frame'i cozer ve
-stuffing, CRC, sabit formlu bitler, bit suresi (kenarlar bit sinirinda) ve EOF'u denetler.
+Host side: build_frame(id, data) produces the bit sequence (SOF..IFS, including stuffing and
+CRC-15), words(bits) splits it into the host words of can_tx.haay.
+Model side: CanBus.step(t_ns, level) follows the line level; decode() decodes the frame and
+checks stuffing, CRC, fixed-form bits, bit time (edges on bit boundaries) and EOF.
 """
 
 POLY = 0x4599
@@ -34,7 +34,7 @@ def stuff(bits):
 
 
 def frame_bits(ident, data):
-    """Stuffing ve CRC oncesi: SOF, ID, RTR, IDE, r0, DLC, veri."""
+    """Before stuffing and CRC: SOF, ID, RTR, IDE, r0, DLC, data."""
     assert 0 <= ident < 0x800 and len(data) <= 8
     bits = [0] + [(ident >> i) & 1 for i in range(10, -1, -1)] + [0, 0, 0]
     bits += [(len(data) >> i) & 1 for i in range(3, -1, -1)]
@@ -44,7 +44,7 @@ def frame_bits(ident, data):
 
 
 def build_frame(ident, data, ack=1):
-    """Hat uzerindeki tam bit dizisi: stuffed(SOF..CRC), CRC delimiter, ACK slot, ACK
+    """The full bit sequence on the line: stuffed(SOF..CRC), CRC delimiter, ACK slot, ACK
     delimiter, EOF (7), intermission (3)."""
     raw = frame_bits(ident, data)
     raw += [(crc15(raw) >> i) & 1 for i in range(14, -1, -1)]
@@ -52,11 +52,11 @@ def build_frame(ident, data, ack=1):
 
 
 def words(bits):
-    """Bit dizisini can_tx.haay word'lerine boler (her word 2..27 bit)."""
+    """Splits the bit sequence into can_tx.haay words (each word 2..27 bits)."""
     out, i = [], 0
     while i < len(bits):
         n = min(27, len(bits) - i)
-        if len(bits) - i - n == 1:                 # son word 1 bit kalmasin
+        if len(bits) - i - n == 1:                 # do not leave the last word with 1 bit
             n -= 1
         chunk = bits[i:i + n]
         out.append((n - 2) | (sum(b << k for k, b in enumerate(chunk)) << 5))
@@ -67,7 +67,7 @@ def words(bits):
 class CanBus:
     def __init__(self, bit_ns=2000.0, tol_ns=26.0):
         self.bit_ns, self.tol = bit_ns, tol_ns
-        self.edges = [(0.0, 1)]                    # (zaman, yeni seviye); bos hat 1
+        self.edges = [(0.0, 1)]                    # (time, new level); idle line is 1
         self.errors = []
 
     def step(self, t, level):
@@ -82,7 +82,7 @@ class CanBus:
         return v
 
     def decode(self):
-        """(ident, data) ya da None; ihlaller errors'a."""
+        """(ident, data) or None; violations go to errors."""
         falls = [t for t, lv in self.edges[1:] if lv == 0]
         if not falls:
             return None
@@ -93,7 +93,7 @@ class CanBus:
                 self.errors.append(f"edge at {t:g} ns is not on a bit boundary")
         raw, run, last, i = [], 0, None, 0
         level = lambda n: self._level(t0 + (n + 0.5) * self.bit_ns)   # noqa: E731
-        while True:                                # stuffing'i kaldir, 15 CRC bitine kadar
+        while True:                                # remove stuffing, up to 15 CRC bits
             b = level(i)
             i += 1
             if run == 5:
@@ -109,7 +109,7 @@ class CanBus:
                 n = sum(raw[15:19][k] << (3 - k) for k in range(4))
                 if len(raw) == 19 + 8 * min(n, 8) + 15:
                     break
-        if run == 5:                               # son CRC bitinden sonraki stuff biti
+        if run == 5:                               # stuff bit after the last CRC bit
             if level(i) == last:
                 self.errors.append("stuff error")
                 return None

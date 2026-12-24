@@ -1,26 +1,26 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-asm.py - Protocol Emulator assembler ve disassembler (ISA v1 + wrap + side-set, docs/isa.md).
+asm.py - Protocol Emulator assembler and disassembler (ISA v1 + wrap + side-set, docs/isa.md).
 
-Kaynak dosyalar .haay uzantilidir. Sozdizimi docs/assembler.md'de, her
-instruction'in encoding'i ve davranisi docs/isa.md'de.
+Source files have the .haay extension. The syntax is in docs/assembler.md, the encoding and
+behavior of each instruction in docs/isa.md.
 
-Kutuphane olarak:
+As a library:
     from asm import assemble, assemble_file, disassemble
     prog = assemble_file("tools/programs/uart_rx.haay", base=0)
-    prog.words      # 16 bit instruction listesi
-    prog.labels     # {"top": 0, "bitloop": 3, ...}  (mutlak adres)
-    prog.execctrl   # SMn_EXECCTRL degeri (.wrap_target / .wrap, .side_set; yoksa 0)
-    prog.execctrl_for(side_base=4, release_on_disable=True)   # pin yerlesimiyle
+    prog.words      # list of 16 bit instructions
+    prog.labels     # {"top": 0, "bitloop": 3, ...}  (absolute address)
+    prog.execctrl   # SMn_EXECCTRL value (.wrap_target / .wrap, .side_set; 0 if none)
+    prog.execctrl_for(side_base=4, release_on_disable=True)   # with the pin placement
 
-Komut satirindan:
+From the command line:
     python tools/asm.py tools/programs/uart_rx.haay              # listing
-    python tools/asm.py tools/programs/uart_rx.haay -f frame     # IMEM_WRITE frame'i
-    python tools/asm.py --disasm program.hex                     # hex -> kaynak
+    python tools/asm.py tools/programs/uart_rx.haay -f frame     # IMEM_WRITE frame
+    python tools/asm.py --disasm program.hex                     # hex -> source
 
-Iki gecis:
-    1. gecis: satirlar ayristirilir, her instruction'a adres verilir, label'lar toplanir.
-    2. gecis: instruction'lar encode edilir (ileri label'lar artik biliniyor).
+Two passes:
+    pass 1: lines are parsed, each instruction gets an address, labels are collected.
+    pass 2: instructions are encoded (forward labels are now known).
 """
 
 import argparse
@@ -28,23 +28,23 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-IMEM_WORDS = 64          # instruction memory boyu (6 bit adres)
-CMD_IMEM_WRITE = 0x01    # host SPI komutu: 01 addr hi lo hi lo ...
+IMEM_WORDS = 64          # instruction memory size (6 bit address)
+CMD_IMEM_WRITE = 0x01    # host SPI command: 01 addr hi lo hi lo ...
 
 # ======================================================================
-# ISA v1 tablosu (docs/isa.md bolum 4.2 ve 5). Assembler ve disassembler
-# encoding'i sadece buradan okur.
+# ISA v1 table (docs/isa.md section 4.2 and 5). The assembler and disassembler
+# read the encoding only from here.
 # ======================================================================
 OP_JMP, OP_WAIT, OP_IN, OP_OUT, OP_PULLPUSH, OP_SET = 0x0, 0x1, 0x2, 0x3, 0x4, 0x7
 
-JMP_COND = {"x--": 0b01, "!x": 0b10, "pin": 0b11}        # 00: kosulsuz (anahtar kelime yok)
-WAIT_SRC = {"gpio": 0b00, "pin": 0b01}                    # 1x: rezerve
-IN_SRC = {"pins": 0b000, "x": 0b001, "cnt": 0b010, "null": 0b011}   # digerleri rezerve
-OUT_DEST = {"pins": 0b000, "x": 0b001, "pindirs": 0b100}  # digerleri rezerve
+JMP_COND = {"x--": 0b01, "!x": 0b10, "pin": 0b11}        # 00: unconditional (no keyword)
+WAIT_SRC = {"gpio": 0b00, "pin": 0b01}                    # 1x: reserved
+IN_SRC = {"pins": 0b000, "x": 0b001, "cnt": 0b010, "null": 0b011}   # others reserved
+OUT_DEST = {"pins": 0b000, "x": 0b001, "pindirs": 0b100}  # others reserved
 SET_DEST = OUT_DEST
 BLOCKING = {"block": 1, "noblock": 0}
 
-# SMn_EXECCTRL (docs/isa.md bolum 9.6): [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en,
+# SMn_EXECCTRL (docs/isa.md section 9.6): [5:0] wrap_bottom, [11:6] wrap_top, [12] wrap_en,
 # [16:13] side_base, [18:17] side_count, [19] side_pindir, [20] side_opt,
 # [21] release_on_disable
 EXECCTRL_TOP_SHIFT = 6
@@ -54,13 +54,13 @@ EXECCTRL_SIDE_COUNT_SHIFT = 17
 EXECCTRL_SIDE_PINDIR = 1 << 19
 EXECCTRL_SIDE_OPT = 1 << 20
 EXECCTRL_RELEASE_ON_DISABLE = 1 << 21
-MAX_SIDE_COUNT = 2                 # side_count 3 rezerve (docs/isa.md bolum 3.9)
+MAX_SIDE_COUNT = 2                 # side_count 3 reserved (docs/isa.md section 3.9)
 
 MAX_DELAY = 15
 MAX_SET_VALUE = 31
 MNEMONICS = ("jmp", "wait", "in", "out", "pull", "push", "set")
 
-# Isim olarak kullanilamayan kelimeler (label / .define): okunurluk icin
+# Words that cannot be used as names (label / .define): for readability
 RESERVED_NAMES = set(MNEMONICS) | set(JMP_COND) | set(WAIT_SRC) | set(IN_SRC) \
     | set(OUT_DEST) | set(BLOCKING) | {"side", "opt"}
 
@@ -72,7 +72,7 @@ _NUMBER_RE = re.compile(r"^(0[xX][0-9a-fA-F]+|0[bB][01]+|[0-9]+)$")
 
 
 class AsmError(Exception):
-    """Kaynakta hata. Mesaj: 'dosya:satir: aciklama' ve altinda hatali satir."""
+    """An error in the source. Message: 'file:line: description' and the faulty line below it."""
 
     def __init__(self, message, line=None, source=None, filename=None):
         self.message = message
@@ -93,11 +93,11 @@ class AsmError(Exception):
 
 @dataclass(frozen=True)
 class SideSet:
-    """.side_set ayari (docs/isa.md bolum 3.9). Side bitleri delay alaninin [11:8]
-    ustunden alinir: once enable biti (opt), sonra count deger biti; delay kalan alt bitler."""
-    count: int                      # side-set pin sayisi, 1..2
-    opt: bool = False               # 1: en ustteki bit instruction basina enable
-    pindirs: bool = False           # 1: side bitleri pindirs'e yazilir
+    """.side_set setting (docs/isa.md section 3.9). Side bits come from the top of the delay
+    field [11:8]: enable bit (opt) first, then count value bits; delay gets the low bits left."""
+    count: int                      # number of side-set pins, 1..2
+    opt: bool = False               # 1: the topmost bit is an enable per instruction
+    pindirs: bool = False           # 1: side bits are written to pindirs
 
     @property
     def bits(self):
@@ -112,15 +112,15 @@ class SideSet:
         return (1 << self.count) - 1
 
     def field(self, value, delay):
-        """[11:8] alani. value None: side yok (sadece opt ile gecerli, en = 0)."""
+        """[11:8] field. value None: no side (valid only with opt, en = 0)."""
         side = 0
         if value is not None:
             side = ((1 << self.count) | value) if self.opt else value
         return (side << (4 - self.bits)) | delay
 
     def split(self, field):
-        """[11:8] -> (value ya da None, delay). opt ile en = 0 iken deger bitleri
-        kullanilmaz; 0 degilse kelime assembler'in uretebilecegi bir kelime degildir:
+        """[11:8] -> (value or None, delay). With opt and en = 0 the value bits are
+        not used; if they are not 0 the word is not one the assembler could produce:
         ValueError."""
         delay = field & self.max_delay
         side = field >> (4 - self.bits)
@@ -139,27 +139,27 @@ class SideSet:
 
 @dataclass
 class Program:
-    words: list                                     # 16 bit instruction'lar
-    base: int = 0                                   # ilk kelimenin imem adresi
-    labels: dict = field(default_factory=dict)      # isim -> mutlak adres
-    defines: dict = field(default_factory=dict)     # isim -> deger
-    listing: list = field(default_factory=list)     # (adres, kelime, kaynak satir)
-    wrap_bottom: int = None                         # wrap yoksa None (mutlak adres)
+    words: list                                     # 16 bit instructions
+    base: int = 0                                   # imem address of the first word
+    labels: dict = field(default_factory=dict)      # name -> absolute address
+    defines: dict = field(default_factory=dict)     # name -> value
+    listing: list = field(default_factory=list)     # (address, word, source line)
+    wrap_bottom: int = None                         # None if no wrap (absolute address)
     wrap_top: int = None
-    side_set: SideSet = None                        # .side_set yoksa None
+    side_set: SideSet = None                        # None if no .side_set
 
     def __len__(self):
         return len(self.words)
 
     @property
     def execctrl(self):
-        """SMn_EXECCTRL, side_base = 0 ve release_on_disable = 0 ile. Wrap ve side-set
-        yoksa 0 (ISA v1 davranisi)."""
+        """SMn_EXECCTRL, with side_base = 0 and release_on_disable = 0. 0 without wrap and
+        side-set (ISA v1 behavior)."""
         return self.execctrl_for()
 
     def execctrl_for(self, side_base=0, release_on_disable=False):
-        """SMn_EXECCTRL. side_base pin yerlesimidir (PINCTRL'deki base'ler gibi),
-        programda degil host'ta secilir."""
+        """SMn_EXECCTRL. side_base is the pin placement (like the bases in PINCTRL),
+        chosen on the host, not in the program."""
         if not 0 <= side_base <= 15:
             raise ValueError(f"side_base must be 0..15, got {side_base}")
         word = 0
@@ -199,14 +199,14 @@ class Program:
         return f"[{body}]\n"
 
     def imem_frame(self):
-        """Programi yukleyen SPI frame'i: 01 base hi lo hi lo ..."""
+        """The SPI frame that loads the program: 01 base hi lo hi lo ..."""
         out = bytearray([CMD_IMEM_WRITE, self.base])
         for w in self.words:
             out += bytes([w >> 8, w & 0xFF])
         return bytes(out)
 
     def to_module(self, name="program"):
-        """MicroPython'da dogrudan import edilebilen modul metni."""
+        """Module text that can be imported directly on MicroPython."""
         labels = ", ".join(f'"{k}": {v}' for k, v in sorted(self.labels.items(), key=lambda kv: kv[1]))
         return (f"# {name}: generated by asm.py, do not edit\n"
                 f"BASE = {self.base}\n"
@@ -217,7 +217,7 @@ class Program:
 
 
 # ======================================================================
-# Ayristirma yardimcilari
+# Parsing helpers
 # ======================================================================
 def _strip_comment(text):
     return text.split(";", 1)[0].rstrip()
@@ -234,19 +234,19 @@ class _Assembler:
         self.filename = filename
         self.defines = dict(defines or {})
         self.labels = {}
-        self.items = []        # (satir no, kaynak, mnemonic, operand metni, delay, side) / .word
+        self.items = []        # (line no, source, mnemonic, operand text, delay, side) / .word
         self.side_set = None       # SideSet
-        self.wrap_target = None    # (mutlak adres, satir no, kaynak)
+        self.wrap_target = None    # (absolute address, line no, source)
         self.wrap = None
 
     def error(self, message, line=None, src=None):
         return AsmError(message, line, src, self.filename)
 
     # ------------------------------------------------------------------
-    # Degerler
+    # Values
     # ------------------------------------------------------------------
     def value(self, tok, what, line, src):
-        """Sayi (10'luk, 0x, 0b) ya da .define ismi."""
+        """A number (decimal, 0x, 0b) or a .define name."""
         tok = tok.strip()
         if not tok:
             raise self.error(f"missing {what}", line, src)
@@ -271,7 +271,7 @@ class _Assembler:
             raise self.error(f"'{name}' is already defined", line, src)
 
     # ------------------------------------------------------------------
-    # 1. gecis
+    # pass 1
     # ------------------------------------------------------------------
     def pass1(self):
         for lineno, raw in enumerate(self.source.splitlines(), 1):
@@ -324,8 +324,8 @@ class _Assembler:
             raise self.error(f"unknown directive '{parts[0]}'", line, src)
 
     def wrap_directive(self, name, parts, line, src):
-        """.wrap_target: siradaki instruction wrap_bottom olur.
-        .wrap: bir onceki instruction wrap_top olur (docs/isa.md bolum 3.8)."""
+        """.wrap_target: the next instruction becomes wrap_bottom.
+        .wrap: the previous instruction becomes wrap_top (docs/isa.md section 3.8)."""
         if len(parts) != 1:
             raise self.error(f"usage: {name} (no operands)", line, src)
         attr = "wrap_target" if name == ".wrap_target" else "wrap"
@@ -338,8 +338,8 @@ class _Assembler:
         setattr(self, attr, (addr, line, src))
 
     def side_set_directive(self, parts, line, src):
-        """.side_set count [opt] [pindirs]: ilk instruction'dan once, bir kez
-        (her instruction'in delay alani buna gore bolunur, docs/isa.md bolum 3.9)."""
+        """.side_set count [opt] [pindirs]: once, before the first instruction
+        (the delay field of every instruction is split accordingly, docs/isa.md section 3.9)."""
         usage = "usage: .side_set count [opt] [pindirs]"
         if self.side_set is not None:
             raise self.error(".side_set is already set", line, src)
@@ -358,7 +358,7 @@ class _Assembler:
         self.side_set = SideSet(count, "opt" in flags, "pindirs" in flags)
 
     def side_field(self, side_text, delay_text, line, src):
-        """[11:8] alani: side degeri ve delay (docs/isa.md bolum 3.9, 4.1)."""
+        """[11:8] field: side value and delay (docs/isa.md section 3.9, 4.1)."""
         ss = self.side_set
         if ss is None:
             if side_text is not None:
@@ -380,8 +380,8 @@ class _Assembler:
         return ss.field(value, delay)
 
     def resolve_wrap(self):
-        """Wrap noktasi. Sadece biri yazildiysa digeri varsayilan degeri alir:
-        .wrap_target yoksa programin ilk instruction'i, .wrap yoksa son instruction'i."""
+        """Wrap point. If only one is written the other takes its default:
+        the first instruction of the program without .wrap_target, the last without .wrap."""
         if self.wrap_target is None and self.wrap is None:
             return None, None
         last = self.base + len(self.items) - 1
@@ -399,7 +399,7 @@ class _Assembler:
                              f"+ {len(self.items)} words > {IMEM_WORDS}", line, src)
 
     # ------------------------------------------------------------------
-    # 2. gecis: encode
+    # pass 2: encode
     # ------------------------------------------------------------------
     def pass2(self):
         words, listing = [], []
@@ -430,14 +430,14 @@ class _Assembler:
 
     def bit_count(self, tok, line, src):
         n = self.ranged(tok, "bit count", 1, 32, line, src)
-        return n & 0x1F                     # 32 -> 0 (docs/isa.md bolum 6.3)
+        return n & 0x1F                     # 32 -> 0 (docs/isa.md section 6.3)
 
     def target(self, tok, line, src):
         tok = tok.strip()
         if tok in self.labels:
             addr = self.labels[tok]
         elif _NUMBER_RE.match(tok) or tok in self.defines:
-            addr = self.value(tok, "jump target", line, src)   # sayi: mutlak adres
+            addr = self.value(tok, "jump target", line, src)   # number: absolute address
         elif _is_name(tok):
             raise self.error(f"undefined label '{tok}'", line, src)
         else:
@@ -496,12 +496,12 @@ class _Assembler:
 
 
 # ======================================================================
-# Disari acik fonksiyonlar
+# Public functions
 # ======================================================================
 def assemble(source, base=0, filename=None, defines=None):
-    """Kaynak metni Program'a cevirir. Hata varsa AsmError.
-    base: programin imem'deki ilk adresi. Label'lar mutlak adrese cevrilir;
-    jmp'de sayi olarak yazilan hedefler zaten mutlaktir ve kaydirilmaz."""
+    """Converts source text to a Program. AsmError on an error.
+    base: the first address of the program in imem. Labels become absolute addresses;
+    targets written as numbers in jmp are already absolute and are not shifted."""
     if not 0 <= base < IMEM_WORDS:
         raise AsmError(f"base must be 0..{IMEM_WORDS - 1}, got {base}", filename=filename)
     a = _Assembler(source, base, filename, defines)
@@ -523,10 +523,10 @@ _IN_NAME, _OUT_NAME, _SET_NAME = _invert(IN_SRC), _invert(OUT_DEST), _invert(SET
 
 
 def disassemble(word, side_set=None):
-    """Bir kelimeyi kaynak satirina cevirir. Gecerli bir instruction olmayan
-    kelime (rezerve opcode/alan, kullanilmayan bitlerde 1) '.word 0x....' olur.
-    side_set (SideSet): [11:8] alani side degeri + delay olarak okunur.
-    Her zaman: assemble(side_set.directive() + disassemble(w, side_set)).words == [w]."""
+    """Converts a word to a source line. A word that is not a valid instruction
+    (reserved opcode/field, 1 in unused bits) becomes '.word 0x....'.
+    side_set (SideSet): the [11:8] field is read as side value + delay.
+    Always: assemble(side_set.directive() + disassemble(w, side_set)).words == [w]."""
     if not 0 <= word <= 0xFFFF:
         raise ValueError(f"word must be 16 bits: {word}")
     op, delay, operand = word >> 12, (word >> 8) & 0xF, word & 0xFF
@@ -565,7 +565,7 @@ def disassemble(word, side_set=None):
         try:
             side, delay = side_set.split(delay)
         except ValueError:
-            return raw                  # en = 0 iken deger bitleri kullanilmiyor
+            return raw                  # value bits are not used when en = 0
         if side is not None:
             text += f" side {side}"
     return text + (f" [{delay}]" if delay else "")
@@ -578,14 +578,14 @@ def disassemble_program(words, base=0, side_set=None):
 
 
 def parse_side_set(text):
-    """'2 opt pindirs' gibi bir metni SideSet'e cevirir (komut satiri icin)."""
+    """Converts text like '2 opt pindirs' to a SideSet (for the command line)."""
     a = _Assembler(f".side_set {text}", 0, "--side-set", None)
     a.pass1()
     return a.side_set
 
 
 # ======================================================================
-# Komut satiri
+# Command line
 # ======================================================================
 FORMATS = ("list", "hex", "py", "frame", "module")
 

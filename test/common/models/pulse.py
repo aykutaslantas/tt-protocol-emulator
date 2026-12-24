@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-pulse.py - darbe kaynagi ve pulse_capture.haay ciktisinin cozucusu.
+pulse.py - pulse source and decoder for the pulse_capture.haay output.
 
-Kaynak: verilen yuksek/dusuk surelerden (clock) bir giris dalgasi uretir; her clock'ta
-hattin seviyesini verir. Cozucu: programin RX word'lerini kenarlara ve surelere cevirir.
+Source: generates an input waveform from the given high/low durations (clocks); gives the
+line level on each clock. Decoder: turns the program's RX words into edges and widths.
 
-Word bicimi (tools/programs/pulse_capture.haay):
-  [31:24] 0x00 yukselen, 0x01 dusen kenar; [23:0] ortak cycle sayaci (clock)
+Word format (tools/programs/pulse_capture.haay):
+  [31:24] 0x00 rising, 0x01 falling edge; [23:0] shared cycle counter (clock)
 
-Kullanim (framework'ten bagimsiz):
+Usage (framework-independent):
     src = PulseSource([(high, low), ...], start=100)
-    src.level(clock)             # o clock'taki giris seviyesi
-    src.edges                    # (clock, 1|0) listesi: gercek kenarlar
-    edges = decode(words)        # (1|0, time) listesi, word sirasiyla
-    widths(edges)                # ardisik kenar farklari: [(level, sure), ...], mod 2^24
+    src.level(clock)             # input level at that clock
+    src.edges                    # list of (clock, 1|0): the actual edges
+    edges = decode(words)        # list of (1|0, time), in word order
+    widths(edges)                # differences of consecutive edges: [(level, width), ...], mod 2^24
 """
 
 CNT_BITS = 24
@@ -22,8 +22,8 @@ RISE, FALL = 0x00, 0x01
 
 
 class PulseSource:
-    """start'a kadar dusuk; sonra her (high, low) cifti icin high clock yuksek, low clock
-    dusuk. Son ciftten sonra dusuk kalir."""
+    """Low until start; then for each (high, low) pair, high for `high` clocks and low for `low`
+    clocks. Stays low after the last pair."""
 
     def __init__(self, pulses, start=0):
         self.edges = []
@@ -45,23 +45,23 @@ class PulseSource:
 
 
 def decode(words):
-    """RX word'leri -> (seviye, zaman). Bilinmeyen isaret ValueError verir."""
+    """RX words -> (level, time). An unknown sign raises ValueError."""
     out = []
     for w in words:
         mark, t = w >> CNT_BITS, w & CNT_MASK
         if mark not in (RISE, FALL):
-            raise ValueError(f"gecersiz kenar isareti: {w:#010x}")
+            raise ValueError(f"invalid edge sign: {w:#010x}")
         out.append((1 if mark == RISE else 0, t))
     return out
 
 
 def widths(edges):
-    """Ardisik kenarlar arasi sureler. (1, h): yukselenden dusene yuksek sure; (0, l): dusenden
-    yukselene dusuk sure. Sayac 2^24'te sardigi icin fark mod 2^24 alinir. Kenarlar
-    sirayla gelmiyorsa (kayip word) ValueError."""
+    """Widths between consecutive edges. (1, h): high width from rising to falling; (0, l): low
+    width from falling to rising. The counter wraps at 2^24, so the difference is taken mod 2^24.
+    ValueError if the edges are out of order (lost word)."""
     out = []
     for (lvl, t0), (nxt, t1) in zip(edges, edges[1:]):
         if nxt == lvl:
-            raise ValueError(f"ardisik ayni kenar ({lvl}): bir word kaybolmus")
+            raise ValueError(f"consecutive edges of the same level ({lvl}): a word was lost")
         out.append((lvl, (t1 - t0) & CNT_MASK))
     return out

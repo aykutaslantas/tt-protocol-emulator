@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-host/protoemu_host.py birim testleri (CPython, pytest): python -m pytest host/tests
+host/protoemu_host.py unit tests (CPython, pytest): python -m pytest host/tests
 
-Transport yerine FakeChip: docs/info.md'deki host arayuzunu (komutlar, register'lar,
-4 word'luk FIFO'lar, STATUS) frame seviyesinde taklit eder ve her frame'i kaydeder.
-Frame'ler docs/info.md'deki ornek tabloyla birebir karsilastirilir (tablo dosyadan okunur).
+FakeChip instead of a transport: imitates the host interface in docs/info.md (commands,
+registers, 4-word FIFOs, STATUS) at frame level and records every frame.
+Frames are compared one to one with the example table in docs/info.md (read from the file).
 """
 
 import pathlib
@@ -28,7 +28,7 @@ CLK = 40_000_000
 
 
 def module(name):
-    """tools/programs/<name>.haay -> asm.py -f module ciktisi, import edilmis gibi."""
+    """tools/programs/<name>.haay -> asm.py -f module output, as if imported."""
     prog = asm.assemble_file(ROOT / "tools" / "programs" / f"{name}.haay")
     mod = types.ModuleType(name)
     exec(prog.to_module(name), mod.__dict__)
@@ -36,7 +36,7 @@ def module(name):
 
 
 class FakeChip:
-    """Host arayuzu, frame seviyesinde. step(): her frame'den sonra cagrilir (SM'ler)."""
+    """Host interface, at frame level. step(): called after every frame (the SMs)."""
 
     def __init__(self, step=None):
         self.imem = [0] * pe.IMEM_WORDS
@@ -80,7 +80,7 @@ class FakeChip:
                 self.imem[data[1] + (i - 2) // 2] = (data[i] << 8) | data[i + 1]
         elif cmd == 0x02:
             value = int.from_bytes(data[2:6], "big")
-            if data[1] == pe.REG_STATUS:                     # 1 yazilan overflow bitleri silinir
+            if data[1] == pe.REG_STATUS:                     # 1-written overflow bits clear
                 for n in range(pe.NSM):
                     if (value >> (8 + n)) & 1:
                         self.txovf[n] = 0
@@ -107,17 +107,17 @@ class FakeChip:
 
 
 def info_md_frames():
-    """docs/info.md 'Example: UART transmitter' tablosundaki frame'ler: {adim: bytes}."""
+    """The frames in the 'Example: UART transmitter' table of docs/info.md: {step: bytes}."""
     text = (ROOT / "docs" / "info.md").read_text()
     rows = re.findall(r"^\| ([A-Za-z]\w*)\s*\| `([0-9A-F ]+)` \|", text, re.M)
     return {step: bytes.fromhex(hexs) for step, hexs in rows}
 
 
 # ----------------------------------------------------------------------
-# Frame'ler: docs/info.md ile birebir
+# Frames: one to one with docs/info.md
 # ----------------------------------------------------------------------
 def test_uart_example_frames_match_info_md():
-    """info.md'deki UART ornegi kutuphaneyle yazilinca ayni frame'ler cikar."""
+    """Writing the UART example of info.md with the library gives the same frames."""
     doc = info_md_frames()
     assert set(doc) == {"Program", "CLKDIV", "PINCTRL", "Enable", "Send"}
     uart_tx, _ = module("uart_tx")
@@ -133,7 +133,7 @@ def test_uart_example_frames_match_info_md():
     assert writes[0] == doc["Program"]
     assert writes[1] == doc["CLKDIV"]
     assert writes[2] == doc["PINCTRL"]
-    assert writes[3] == bytes.fromhex("02 18 00 00 00 00")      # EXECCTRL 0 (wrap yok)
+    assert writes[3] == bytes.fromhex("02 18 00 00 00 00")      # EXECCTRL 0 (no wrap)
     assert writes[4] == doc["Enable"]
     assert writes[5] == doc["Send"]
     assert len(writes) == 6
@@ -141,7 +141,7 @@ def test_uart_example_frames_match_info_md():
 
 
 def test_check_link_frame_and_value():
-    """info.md: STATUS okumasi 03 01 00 00 00 00, reset sonrasi 00 00 F0 F0."""
+    """info.md: STATUS read is 03 01 00 00 00 00, after reset 00 00 F0 F0."""
     chip = FakeChip()
     pe.ProtoEmu(chip).check_link()
     assert chip.frames == [bytes.fromhex("03 01 00 00 00 00")]
@@ -186,7 +186,7 @@ def test_short_transport_reply_is_an_error():
 
 
 # ----------------------------------------------------------------------
-# Register degerleri
+# Register values
 # ----------------------------------------------------------------------
 def test_register_addresses():
     assert [pe.REG_CLKDIV(n) for n in range(4)] == [0x10, 0x12, 0x14, 0x16]
@@ -213,19 +213,19 @@ def test_clkdiv_for_rounds_to_nearest():
 
 
 def test_clkdiv_for_up_never_faster():
-    """up=True: tick periyodu istenenden hic kisa degil, en fazla 1/256 clock uzun."""
+    """up=True: the tick period is never shorter than requested, at most 1/256 clock longer."""
     for tick in random.Random(3).sample(range(700, CLK), 200):
         word = pe.clkdiv_for(CLK, tick, up=True)
         period = (word >> 16) + ((word >> 8) & 0xFF) / 256
         assert 0 <= period - CLK / tick < 1 / 256 + 1e-9
-    assert pe.clkdiv_for(CLK, 1_000_000, up=True) == pe.clkdiv(40)   # tam bolunende ayni
+    assert pe.clkdiv_for(CLK, 1_000_000, up=True) == pe.clkdiv(40)   # same for exact division
 
 
 def test_clkdiv_limits():
     with pytest.raises(ValueError):
         pe.clkdiv_for(CLK, 2 * CLK)
     with pytest.raises(ValueError):
-        pe.clkdiv_for(CLK, 600)                  # > 65535 clock
+        pe.clkdiv_for(CLK, 600)                  # > 65535 clocks
     with pytest.raises(ValueError):
         pe.clkdiv(0)
     with pytest.raises(ValueError):
@@ -233,7 +233,7 @@ def test_clkdiv_limits():
 
 
 def test_pinctrl_matches_test_encoder():
-    """Bagimsiz kodlayiciyla (test/common/protoemu.py, testlerin kullandigi) ayni word."""
+    """The same word as the independent encoder (test/common/protoemu.py, used by the tests)."""
     rng = random.Random(2)
     for _ in range(300):
         f = dict(out_base=rng.randrange(16), out_count=rng.randrange(17),
@@ -252,7 +252,7 @@ def test_pinctrl_range_checks(field, value):
 
 
 def test_execctrl_matches_assembler():
-    """Side-set'li ve side-set'siz programlar: asm.Program.execctrl_for ile ayni."""
+    """Programs with and without side-set: same as asm.Program.execctrl_for."""
     for name, base in [("spi_master_v2", 9), ("i2c_master_v2", 13), ("uart_rx_wrap", 0)]:
         mod, prog = module(name)
         sb = base if prog.side_set else 0
@@ -267,7 +267,7 @@ def test_execctrl_side_base_without_side_set():
 
 
 # ----------------------------------------------------------------------
-# Kurulum
+# Setup
 # ----------------------------------------------------------------------
 def test_load_at_module_base():
     mod = types.SimpleNamespace(BASE=20, WORDS=[0x7001, 0x0014])
@@ -285,7 +285,7 @@ def test_configure_refuses_running_sm():
     chip = FakeChip()
     chip.regs[pe.REG_CTRL] = 0b0100
     emu = pe.ProtoEmu(chip)
-    emu.configure(1, pe.clkdiv(4), 0)                  # SM 1 kapali: olur
+    emu.configure(1, pe.clkdiv(4), 0)                  # SM 1 disabled: allowed
     with pytest.raises(pe.ProtoEmuError, match="SM 2 is running"):
         emu.configure(2, pe.clkdiv(4), 0)
 
@@ -299,7 +299,7 @@ def test_start_stop_keep_other_sms():
     assert chip.regs[pe.REG_CTRL] == 0b1101
     emu.stop(0, 3)
     assert chip.regs[pe.REG_CTRL] == 0b0100
-    # iki SM tek REG_WRITE ile baslar (ayni clock)
+    # two SMs start with a single REG_WRITE (same clock)
     assert sum(f[:2] == bytes((2, 0)) for f in chip.frames) == 3
 
 
@@ -311,10 +311,10 @@ def test_clear_overflow_writes_one_to_clear():
 
 
 # ----------------------------------------------------------------------
-# Akis kontrolu
+# Flow control
 # ----------------------------------------------------------------------
 def consumer(sm, every):
-    """SM: her 'every' frame'de TX FIFO'dan bir word alir."""
+    """SM: takes one word from the TX FIFO every 'every' frames."""
     taken, count = [], [0]
 
     def step(chip):
@@ -335,7 +335,7 @@ def test_send_never_overflows(every):
     assert bytes(taken) == data
     assert chip.txovf == [0, 0, 0, 0]
     sends = [f for f in chip.frames if f[0] == 0x12]
-    assert max(len(f) - 1 for f in sends) == 4          # bos FIFO'ya 4 byte birden
+    assert max(len(f) - 1 for f in sends) == 4          # 4 bytes at once into an empty FIFO
 
 
 def test_send_words():
@@ -366,9 +366,9 @@ def producer(sm, words, every):
 
 @pytest.mark.parametrize("every", [2, 3, 5])
 def test_receive_in_order(every):
-    """SM her 'every' frame'de bir word uretir. Host bir word icin en az iki frame harcar
-    (STATUS + RX_READ); her frame'de bir word ureten SM'e yetisilemez (FIFO dolunca 4'er
-    okunsa da): o hiz test_receive_reports_lost_words'te."""
+    """The SM produces one word every 'every' frames. The host spends at least two frames per
+    word (STATUS + RX_READ); an SM producing a word every frame cannot be caught up with (even
+    reading 4 at a time once the FIFO is full): that rate is in test_receive_reports_lost_words."""
     words = [random.Random(every).getrandbits(32) for _ in range(23)]
     chip = FakeChip(producer(1, words, every))
     assert pe.ProtoEmu(chip).receive(1, len(words)) == words
@@ -394,12 +394,12 @@ def test_receive_times_out():
 
 
 # ----------------------------------------------------------------------
-# transfer: 'push block' programlar (SPI, I2C)
+# transfer: 'push block' programs (SPI, I2C)
 # ----------------------------------------------------------------------
 def blocking_sm(sm, every, silent=0):
-    """SPI/I2C programi gibi: her 'every' frame'de, RX FIFO dolu degilse TX'ten bir word
-    alir ve bir cevap (word ^ 0xFFFF) iter. RX doluyken durur (push block). Ilk 'silent'
-    word cevap uretmez (SPI'daki init word'u gibi)."""
+    """Like an SPI/I2C program: every 'every' frames, if the RX FIFO is not full, takes one word
+    from TX and pushes a response (word ^ 0xFFFF). Stalls while RX is full (push block). The
+    first 'silent' words produce no response (like the init word in SPI)."""
     count, seen = [0], [0]
 
     def step(chip):
@@ -414,7 +414,7 @@ def blocking_sm(sm, every, silent=0):
 
 
 def test_send_then_receive_deadlocks_on_blocking_sm():
-    """Neden transfer var: 4 cevaptan sonra SM durur, send() TX doldugu icin ilerleyemez."""
+    """Why transfer exists: after 4 responses the SM stalls, send() cannot go on as TX is full."""
     chip = FakeChip(blocking_sm(1, 1))
     with pytest.raises(pe.ProtoEmuError, match="TX FIFO full"):
         pe.ProtoEmu(chip, max_polls=200).send(1, list(range(12)), words=True)
@@ -430,7 +430,7 @@ def test_transfer_blocking_sm(every):
 
 
 def test_transfer_silent_first_word():
-    """SPI gibi: init word'u cevap uretmez; n_rx = len(data) - 1."""
+    """Like SPI: the init word produces no response; n_rx = len(data) - 1."""
     chip = FakeChip(blocking_sm(0, 2, silent=1))
     got = pe.ProtoEmu(chip).transfer(0, [0x80000000] + list(range(10)), 10)
     assert got == [w ^ 0xFFFF for w in range(10)]

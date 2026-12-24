@@ -1,11 +1,11 @@
 """
-host_ctrl birim testleri (byte seviyesi).
+host_ctrl unit tests (byte level).
 
-spi_slave yerine test, rx_byte/rx_valid/frame_active'i dogrudan surer.
-core yerine test, imem/tx_push/tx_clear_ovf/rx_pop/rx_clear_ovf pulse'larini bir
-monitor ile toplar ve tx_*/rx_* durum girislerini kendisi verir. RX FIFO icin
-kucuk bir Python modeli (rx_fifo_model) var.
-Butun girisler clk'nin dusen kenarinda degistirilir.
+Instead of spi_slave, the test drives rx_byte/rx_valid/frame_active directly.
+Instead of core, the test collects the imem/tx_push/tx_clear_ovf/rx_pop/rx_clear_ovf pulses with a
+monitor and supplies the tx_*/rx_* status inputs itself. There is a small Python model
+(rx_fifo_model) for the RX FIFO.
+All inputs change on the falling edge of clk.
 """
 
 from collections import deque
@@ -18,10 +18,10 @@ NSM = 4
 
 
 # ------------------------------------------------------------------
-# Yardimcilar
+# Helpers
 # ------------------------------------------------------------------
 async def monitor(dut, log):
-    """Her yukselen kenarda core'a giden pulse'lari kaydet."""
+    """Record the pulses going to the core on every rising edge."""
     while True:
         await RisingEdge(dut.clk)
         await ReadOnly()
@@ -64,14 +64,14 @@ async def setup(dut):
 
 
 async def frame(dut, data, between=None, cs_lag=None):
-    """CS low -> byte'lar -> CS high.
-    Her byte'in rx_valid cycle'inda tx_byte'i okur ve liste olarak dondurur.
-    (spi_slave o degeri bir SONRAKI byte'ta MISO'dan gonderir.)
-    between(i): i. byte'tan sonra cagrilir (girisleri degistirmek icin).
-    cs_lag: frame_active son byte'a gore ne zaman duser.
-      None: son byte'tan 3 cycle sonra (normal, eski davranis)
-      0:    son byte'in rx_valid cycle'inda (host CS'i cok erken kaldirdi)
-      1:    son byte'tan 1 cycle sonra"""
+    """CS low -> bytes -> CS high.
+    Reads tx_byte in the rx_valid cycle of each byte and returns them as a list.
+    (spi_slave sends that value on MISO in the NEXT byte.)
+    between(i): called after the i-th byte (to change the inputs).
+    cs_lag: when frame_active falls relative to the last byte.
+      None: 3 cycles after the last byte (normal, old behavior)
+      0:    in the rx_valid cycle of the last byte (the host released CS too early)
+      1:    1 cycle after the last byte"""
     dut.frame_active.value = 1
     await FallingEdge(dut.clk)
     await FallingEdge(dut.clk)
@@ -81,16 +81,16 @@ async def frame(dut, data, between=None, cs_lag=None):
         dut.rx_byte.value = b
         dut.rx_valid.value = 1
         if last and cs_lag == 0:
-            dut.frame_active.value = 0     # rx_valid ile ayni cycle
+            dut.frame_active.value = 0     # same cycle as rx_valid
         await ReadOnly()
         sampled.append(int(dut.tx_byte.value))
         await FallingEdge(dut.clk)
         dut.rx_valid.value = 0
         if last and cs_lag == 1:
-            dut.frame_active.value = 0     # bir sonraki cycle
+            dut.frame_active.value = 0     # next cycle
         if between:
             between(i)
-        for _ in range(3):                 # gercek SPI'da byte'lar arasi ~48 cycle var
+        for _ in range(3):                 # on real SPI there are ~48 cycles between bytes
             await FallingEdge(dut.clk)
     dut.frame_active.value = 0
     for _ in range(3):
@@ -104,29 +104,29 @@ async def reg_write(dut, addr, val, extra=()):
 
 async def reg_read(dut, addr, between=None):
     s = await frame(dut, [0x03, addr, 0, 0, 0, 0], between)
-    # s[1] adres byte'inda hazirlanan b3, s[2..4] dummy'lerde b2 b1 b0
+    # b3 prepared at the address byte s[1], b2 b1 b0 at the dummies s[2..4]
     return int.from_bytes(bytes(s[1:5]), "big")
 
 
 async def rx_read(dut, sm, n):
-    """RX_READ: komut + 4n dummy byte. Veri komut byte'inda baslar:
-    s[0..3] = 1. word (b3..b0), s[4..7] = 2. word ...
-    (s[4n], son dummy'de bakilan ama hic gonderilmeyen word'un b3'u: kullanilmaz.)"""
+    """RX_READ: command + 4n dummy bytes. The data starts in the command byte:
+    s[0..3] = word 1 (b3..b0), s[4..7] = word 2 ...
+    (s[4n] is b3 of the word looked at in the last dummy but never sent: unused.)"""
     s = await frame(dut, [0x30 | sm] + [0] * (4 * n))
     return [int.from_bytes(bytes(s[4 * i:4 * i + 4]), "big") for i in range(n)]
 
 
 async def rx_fifo_model(dut, sm, q, junk=0xBAD0BAD0):
-    """SM 'sm'nin RX FIFO'su (FWFT). q: deque, test icinden de bakilabilir.
-    Bosken cikista cop (junk) var: gercek FIFO'da da bos mem okunur (X)."""
-    others = ((1 << NSM) - 1) & ~(1 << sm)          # diger FIFO'lar bos
+    """RX FIFO of SM 'sm' (FWFT). q: deque, can also be inspected from the test.
+    Junk on the output when empty: reading an empty mem gives X on a real FIFO too."""
+    others = ((1 << NSM) - 1) & ~(1 << sm)          # the other FIFOs are empty
     while True:
         dut.rx_rdata.value = (q[0] if q else junk) << (32 * sm)
         dut.rx_empty.value = others | ((0 if q else 1) << sm)
         await RisingEdge(dut.clk)
         await ReadOnly()
         if (int(dut.rx_pop.value) >> sm) & 1:
-            assert q, "Bos FIFO'dan pop!"
+            assert q, "Pop from an empty FIFO!"
             q.popleft()
         await FallingEdge(dut.clk)
 
@@ -136,11 +136,11 @@ def cfg(dut, name, n):
 
 
 # ------------------------------------------------------------------
-# Testler
+# Tests
 # ------------------------------------------------------------------
 @cocotb.test()
 async def test_imem_write(dut):
-    """Adres otomatik artar, tek kalan byte yazilmaz, adres 63'ten 0'a sarar."""
+    """Address auto-increments, a leftover single byte is not written, address wraps 63 -> 0."""
     log = await setup(dut)
     await frame(dut, [0x01, 0x05, 0x70, 0x01, 0x40, 0x40, 0x76])
     assert log["imem"] == [(5, 0x7001), (6, 0x4040)], log["imem"]
@@ -152,11 +152,11 @@ async def test_imem_write(dut):
 
 @cocotb.test()
 async def test_reg_write_read(dut):
-    """Config ve CTRL yazilir, REG_READ ile geri okunur."""
+    """Config and CTRL are written, read back with REG_READ."""
     await setup(dut)
     await reg_write(dut, 0x10, 0x00411A00)        # SM0_CLKDIV = 65 + 26/256
     await reg_write(dut, 0x17, 0xDEADBEEF)        # SM3_PINCTRL
-    await reg_write(dut, 0x00, 0x0000000A)        # CTRL: SM1 ve SM3
+    await reg_write(dut, 0x00, 0x0000000A)        # CTRL: SM1 and SM3
 
     assert cfg(dut, "cfg_clkdiv", 0) == 0x00411A00
     assert cfg(dut, "cfg_pinctrl", 3) == 0xDEADBEEF
@@ -165,14 +165,14 @@ async def test_reg_write_read(dut):
     assert await reg_read(dut, 0x10) == 0x00411A00
     assert await reg_read(dut, 0x17) == 0xDEADBEEF
     assert await reg_read(dut, 0x00) == 0x0000000A
-    assert await reg_read(dut, 0x12) == 0          # SM1_CLKDIV hic yazilmadi
+    assert await reg_read(dut, 0x12) == 0          # SM1_CLKDIV was never written
 
 
 @cocotb.test()
 async def test_atomic_write(dut):
-    """Yarim kalan yazma register'i degistirmez; fazla byte'lar yok sayilir."""
+    """A half-finished write does not change the register; extra bytes are ignored."""
     await setup(dut)
-    await frame(dut, [0x02, 0x12, 0xAA, 0xBB, 0xCC])        # 3 byte'ta CS kalkti
+    await frame(dut, [0x02, 0x12, 0xAA, 0xBB, 0xCC])        # CS released after 3 bytes
     assert cfg(dut, "cfg_clkdiv", 1) == 0
 
     await reg_write(dut, 0x12, 0x11223344, extra=(0x55, 0x66))
@@ -181,25 +181,25 @@ async def test_atomic_write(dut):
 
 @cocotb.test()
 async def test_status_snapshot(dut):
-    """STATUS, adres byte'inin geldigi andaki degeri verir; sonraki degisimler gorunmez."""
+    """STATUS gives the value when the address byte arrives; later changes are not visible."""
     await setup(dut)
     dut.tx_full.value = 0b0011
     dut.tx_empty.value = 0b1100
     dut.tx_overflow.value = 0b0001
 
     def change(i):
-        if i == 1:                                  # adres byte'indan hemen sonra
+        if i == 1:                                  # right after the address byte
             dut.tx_full.value = 0b1111
             dut.tx_empty.value = 0b0000
             dut.tx_overflow.value = 0b1111
 
     assert await reg_read(dut, 0x01, between=change) == 0x1C3
-    assert await reg_read(dut, 0x01) == 0xF0F          # yeni okuma yeni degeri gorur
+    assert await reg_read(dut, 0x01) == 0xF0F          # a new read sees the new value
 
 
 @cocotb.test()
 async def test_status_w1c(dut):
-    """STATUS'a yazinca [11:8]'de 1 olan SM'lerin overflow'u temizlenir."""
+    """Writing to STATUS clears the overflow of the SMs that have 1 in [11:8]."""
     log = await setup(dut)
     await reg_write(dut, 0x01, 0x00000500)
     assert log["clr"] == [0b0101], log["clr"]
@@ -207,7 +207,7 @@ async def test_status_w1c(dut):
 
 @cocotb.test()
 async def test_tx_bytes_align(dut):
-    """shiftdir=0 (LSB once): byte [7:0]'a; shiftdir=1 (MSB once): byte [31:24]'e."""
+    """shiftdir=0 (LSB first): byte goes to [7:0]; shiftdir=1 (MSB first): byte goes to [31:24]."""
     log = await setup(dut)
     await frame(dut, [0x11, 0x41, 0x42])                    # SM1, shiftdir=0
     assert log["push"] == [(0b0010, 0x41), (0b0010, 0x42)], log["push"]
@@ -220,7 +220,7 @@ async def test_tx_bytes_align(dut):
 
 @cocotb.test()
 async def test_tx_words(dut):
-    """4 byte = 1 word (MSB once); eksik kalan son word gonderilmez."""
+    """4 bytes = 1 word (MSB first); an incomplete last word is not sent."""
     log = await setup(dut)
     await frame(dut, [0x23, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
     assert log["push"] == [(0b1000, 0x01020304), (0b1000, 0x05060708)], log["push"]
@@ -228,12 +228,12 @@ async def test_tx_words(dut):
 
 @cocotb.test()
 async def test_invalid_ignored(dut):
-    """Gecersiz komutlar ve adresler hicbir seyi degistirmez."""
+    """Invalid commands and addresses change nothing."""
     log = await setup(dut)
-    for cmd in (0x00, 0x04, 0x14, 0x2F, 0xFF):              # 0x14: SM4 yok
+    for cmd in (0x00, 0x04, 0x14, 0x2F, 0xFF):              # 0x14: no SM4
         await frame(dut, [cmd, 0x01, 0x10, 0x12, 0x34, 0x56, 0x78])
-    await reg_write(dut, 0x30, 0xFFFFFFFF)                  # tanimsiz register
-    await reg_write(dut, 0x18, 0xFFFFFFFF)                  # SM4_CLKDIV yok
+    await reg_write(dut, 0x30, 0xFFFFFFFF)                  # undefined register
+    await reg_write(dut, 0x18, 0xFFFFFFFF)                  # no SM4_CLKDIV
 
     assert log == {"imem": [], "push": [], "clr": [], "pop": [], "rclr": []}, log
     assert int(dut.cfg_clkdiv.value) == 0
@@ -243,7 +243,7 @@ async def test_invalid_ignored(dut):
 
 
 # ------------------------------------------------------------------
-# ISA v1: RX tarafi
+# ISA v1: RX side
 # ------------------------------------------------------------------
 @cocotb.test()
 async def test_status_rx_bits(dut):
@@ -258,7 +258,7 @@ async def test_status_rx_bits(dut):
 
 @cocotb.test()
 async def test_status_w1c_rx(dut):
-    """STATUS'a yazma: [11:8] TX, [23:20] RX overflow'larini ayri ayri temizler."""
+    """Writing to STATUS: clears the [11:8] TX and [23:20] RX overflows separately."""
     log = await setup(dut)
     await reg_write(dut, 0x01, 0x00A00300)
     assert log["clr"] == [0b0011], log["clr"]
@@ -266,14 +266,14 @@ async def test_status_w1c_rx(dut):
 
     log["clr"].clear()
     log["rclr"].clear()
-    await reg_write(dut, 0x01, 0x00100000)            # sadece RX SM0
+    await reg_write(dut, 0x01, 0x00100000)            # RX SM0 only
     assert log["clr"] == [], log["clr"]
     assert log["rclr"] == [0b0001], log["rclr"]
 
 
 @cocotb.test()
 async def test_rx_read_words(dut):
-    """SM2'de 3 word: RX_READ hepsini MSB once dondurur, tam 3 pop."""
+    """3 words in SM2: RX_READ returns all of them MSB first, exactly 3 pops."""
     log = await setup(dut)
     words = [0x11223344, 0xA5A50001, 0xDEADBEEF]
     q = deque(words)
@@ -287,8 +287,8 @@ async def test_rx_read_words(dut):
 
 @cocotb.test()
 async def test_rx_read_exact_boundary(dut):
-    """Commit point: tam N word okununca N+1. word'e sadece bakilir, pop edilmez.
-    Bir sonraki RX_READ onu kayipsiz alir."""
+    """Commit point: when exactly N words are read, word N+1 is only looked at, not popped.
+    The next RX_READ gets it without loss."""
     log = await setup(dut)
     words = [0x01010101, 0x02020202, 0x03030303]
     q = deque(words)
@@ -296,7 +296,7 @@ async def test_rx_read_exact_boundary(dut):
 
     assert await rx_read(dut, 0, 2) == words[:2]
     assert len(log["pop"]) == 2, log["pop"]
-    assert list(q) == words[2:], "3. word kaybolmamaliydi"
+    assert list(q) == words[2:], "the 3rd word must not be lost"
 
     assert await rx_read(dut, 0, 1) == words[2:]
     assert len(log["pop"]) == 3, log["pop"]
@@ -305,7 +305,7 @@ async def test_rx_read_exact_boundary(dut):
 
 @cocotb.test()
 async def test_rx_read_overread(dut):
-    """1 word varken 2 okunursa: ikincisi 0 (cop degil), sadece 1 pop."""
+    """With 1 word, reading 2: the second is 0 (not junk), only 1 pop."""
     log = await setup(dut)
     q = deque([0xCAFEF00D])
     cocotb.start_soon(rx_fifo_model(dut, 1, q))
@@ -317,7 +317,7 @@ async def test_rx_read_overread(dut):
 
 @cocotb.test()
 async def test_rx_read_invalid_sm(dut):
-    """0x34..0x3F (SM4+ yok): frame yok sayilir, MISO 0, pop yok."""
+    """0x34..0x3F (no SM4+): the frame is ignored, MISO 0, no pop."""
     log = await setup(dut)
     q = deque([0x12345678])
     cocotb.start_soon(rx_fifo_model(dut, 0, q))
@@ -330,13 +330,13 @@ async def test_rx_read_invalid_sm(dut):
 
 @cocotb.test()
 async def test_execctrl_readback(dut):
-    """EXECCTRL (0x18+n): yaz/oku, rezerve bitler 0, CLKDIV/PINCTRL ile aliasing yok."""
+    """EXECCTRL (0x18+n): write/read, reserved bits 0, no aliasing with CLKDIV/PINCTRL."""
     await setup(dut)
-    # Once butun CLKDIV/PINCTRL'lere bilinen degerler
+    # First known values into all CLKDIV/PINCTRLs
     for a in range(0x10, 0x18):
         await reg_write(dut, a, 0xC0DE0000 | a)
 
-    # Her SM'e farkli bir deger: wrap_en=1, wrap_top=10+n, wrap_bottom=n
+    # A different value for each SM: wrap_en=1, wrap_top=10+n, wrap_bottom=n
     vals = [(1 << 12) | ((10 + n) << 6) | n for n in range(NSM)]
     for n in range(NSM):
         await reg_write(dut, 0x18 + n, vals[n])
@@ -344,91 +344,91 @@ async def test_execctrl_readback(dut):
         assert cfg(dut, "cfg_execctrl", n) == vals[n]
         assert await reg_read(dut, 0x18 + n) == vals[n]
 
-    # Mask: sadece [21:0] saklanir
+    # Mask: only [21:0] is stored
     await reg_write(dut, 0x18, 0xFFFFFFFF)
     assert cfg(dut, "cfg_execctrl", 0) == 0x003FFFFF
     assert await reg_read(dut, 0x18) == 0x003FFFFF
 
-    # 0x1C..0x1F: tanimsiz, yazma etkisiz, okuma 0
+    # 0x1C..0x1F: undefined, write has no effect, read 0
     for a in (0x1C, 0x1F):
         await reg_write(dut, a, 0xFFFFFFFF)
         assert await reg_read(dut, a) == 0
     assert [cfg(dut, "cfg_execctrl", n) for n in range(NSM)] == [0x3FFFFF] + vals[1:]
 
-    # CLKDIV/PINCTRL hic degismedi
+    # CLKDIV/PINCTRL did not change at all
     for a in range(0x10, 0x18):
         assert await reg_read(dut, a) == 0xC0DE0000 | a, hex(a)
 
 
 # ------------------------------------------------------------------
-# SPI CS-hold: CS son byte ile ayni anda kalkarsa
+# SPI CS-hold: if CS is released at the same time as the last byte
 # ------------------------------------------------------------------
 @cocotb.test()
 async def test_cs_rise_on_last_byte(dut):
-    """Host CS'i son SCK'dan cok kisa sure sonra kaldirirsa spi_slave, son byte'in
-    rx_valid'ini ve frame_active=0'i AYNI cycle'da verebilir (cs_lag=0).
-    Son byte yine islenmeli: REG_WRITE commit, IMEM yazma, TX push, RX pop.
-    cs_lag=1 karsilastirma icin. Her komuttan sonra normal bir REG_WRITE,
-    state'in S_CMD'ye dondugunu kontrol eder.
-    Hatalar toplanir, en sonda hepsi birden raporlanir."""
+    """If the host releases CS very shortly after the last SCK, spi_slave can give the last
+    byte's rx_valid and frame_active=0 in the SAME cycle (cs_lag=0).
+    The last byte must still be processed: REG_WRITE commit, IMEM write, TX push, RX pop.
+    cs_lag=1 is for comparison. After every command a normal REG_WRITE
+    checks that the state returned to S_CMD.
+    Errors are collected and all reported together at the end."""
     log = await setup(dut)
     q = deque()
     cocotb.start_soon(rx_fifo_model(dut, 0, q))
     errors = []
-    probe = [0x50000000]                        # her kontrol frame'inde farkli deger
+    probe = [0x50000000]                        # a different value in each check frame
 
     def check(ok, msg):
         if not ok:
             errors.append(msg)
 
     async def next_frame_ok(tag):
-        """Normal bir frame calisiyor mu? (SM3_CLKDIV = 0x16)"""
+        """Is a normal frame working? (SM3_CLKDIV = 0x16)"""
         probe[0] += 1
         await reg_write(dut, 0x16, probe[0])
         check(cfg(dut, "cfg_clkdiv", 3) == probe[0],
-              f"{tag}: sonraki normal frame calismadi")
+              f"{tag}: the next normal frame did not work")
 
     for lag in (0, 1):
-        # REG_WRITE: 4. data byte'inda commit (SM1_CLKDIV = 0x12)
+        # REG_WRITE: commit at the 4th data byte (SM1_CLKDIV = 0x12)
         tag = f"REG_WRITE cs_lag={lag}"
         val = 0xA0BBCCD0 | lag
         await frame(dut, [0x02, 0x12, *val.to_bytes(4, "big")], cs_lag=lag)
         got = cfg(dut, "cfg_clkdiv", 1)
-        check(got == val, f"{tag}: CLKDIV1 = {got:#010x}, beklenen {val:#010x}")
+        check(got == val, f"{tag}: CLKDIV1 = {got:#010x}, expected {val:#010x}")
         await next_frame_ok(tag)
 
-        # IMEM_WRITE: lo byte'inda yazma
+        # IMEM_WRITE: write at the lo byte
         tag = f"IMEM_WRITE cs_lag={lag}"
         log["imem"].clear()
         await frame(dut, [0x01, 0x07, 0x12, 0x30 | lag], cs_lag=lag)
         check(log["imem"] == [(7, 0x1230 | lag)], f"{tag}: imem log = {log['imem']}")
         await next_frame_ok(tag)
 
-        # TX_BYTES: her byte bir push (SM1, shiftdir=0)
+        # TX_BYTES: each byte is a push (SM1, shiftdir=0)
         tag = f"TX_BYTES cs_lag={lag}"
         log["push"].clear()
         await frame(dut, [0x11, 0x40 | lag], cs_lag=lag)
         check(log["push"] == [(0b0010, 0x40 | lag)], f"{tag}: push log = {log['push']}")
         await next_frame_ok(tag)
 
-        # TX_WORDS: 4. byte'ta push (SM2)
+        # TX_WORDS: push at the 4th byte (SM2)
         tag = f"TX_WORDS cs_lag={lag}"
         log["push"].clear()
         await frame(dut, [0x22, 0x01, 0x02, 0x03, 0x04 | lag], cs_lag=lag)
         check(log["push"] == [(0b0100, 0x01020304 | lag)], f"{tag}: push log = {log['push']}")
         await next_frame_ok(tag)
 
-        # RX_READ: pop frame'in son byte'inda DEGIL, b0 teslim edilince (4. byte). Bug'dan
-        # etkilenmez; fix sonrasi bozulmadigini kontrol eder (tam 1 pop, SM0)
+        # RX_READ: the pop is NOT at the last byte of the frame but when b0 is delivered (4th byte).
+        # Not affected by the bug; checks it is not broken after the fix (exactly 1 pop, SM0)
         tag = f"RX_READ cs_lag={lag}"
         word = 0xCAFE0000 | lag
         q.append(word)
         log["pop"].clear()
         s = await frame(dut, [0x30, 0, 0, 0, 0], cs_lag=lag)
         got = int.from_bytes(bytes(s[0:4]), "big")
-        check(got == word, f"{tag}: okunan {got:#010x}, beklenen {word:#010x}")
+        check(got == word, f"{tag}: read {got:#010x}, expected {word:#010x}")
         check(log["pop"] == [0b0001], f"{tag}: pop log = {log['pop']}")
-        check(not q, f"{tag}: word FIFO'da kaldi (pop olmadi)")
+        check(not q, f"{tag}: word stayed in the FIFO (no pop)")
         q.clear()
         await next_frame_ok(tag)
 
@@ -436,26 +436,26 @@ async def test_cs_rise_on_last_byte(dut):
 
 
 # ------------------------------------------------------------------
-# Frame basinda MISO (Antigravity #3)
+# MISO at the start of the frame (Antigravity #3)
 # ------------------------------------------------------------------
 @cocotb.test()
 async def test_miso_zero_at_frame_start(dut):
-    """spi_slave, frame basinda (cs_fall) tx_byte'i MISO shifter'ina yukler. O anda
-    rx_byte hala onceki frame'in son byte'idir. Onceki frame 0x30 (RX_READ) ile bitse ve
-    SM0'in RX FIFO'su dolu olsa bile komut byte'i sirasinda MISO 0 olmali: FIFO verisi
-    sizmaz, pop olmaz. Sonraki normal RX_READ word'u eksiksiz alir."""
+    """spi_slave loads tx_byte into the MISO shifter at the start of a frame (cs_fall). At that
+    moment rx_byte is still the last byte of the previous frame. Even if that frame ended with
+    0x30 (RX_READ) and the RX FIFO of SM0 is full, MISO must be 0 during the command byte: no
+    FIFO data leaks, no pop. The next normal RX_READ gets the word completely."""
     log = await setup(dut)
     word = 0xA5112233
     q = deque([word])
     cocotb.start_soon(rx_fifo_model(dut, 0, q))
 
-    await frame(dut, [0x30])                  # sadece komut: rx_byte = 0x30 kalir, pop yok
+    await frame(dut, [0x30])                  # command only: rx_byte stays 0x30, no pop
     assert int(dut.rx_byte.value) == 0x30
 
-    dut.frame_active.value = 1                # yeni frame basliyor, henuz rx_valid yok
+    dut.frame_active.value = 1                # a new frame is starting, no rx_valid yet
     await ReadOnly()
     got = int(dut.tx_byte.value)
-    assert got == 0, f"frame basinda tx_byte = {got:#04x} (FIFO verisi MISO'ya sizdi)"
+    assert got == 0, f"tx_byte at frame start = {got:#04x} (FIFO data leaked to MISO)"
     await FallingEdge(dut.clk)
     dut.frame_active.value = 0
     for _ in range(3):

@@ -16,7 +16,7 @@ the same clock) with ProtoEmu.start after creating the objects.
     i2c.write(0x50, b"\\x10\\x42")
 """
 
-# Kod yorumlari Turkce (ASCII); kullanicinin gordugu metinler Ingilizce.
+# Code comments and user-visible messages are in English.
 
 from protoemu_host import ProtoEmuError, clkdiv, clkdiv_for, execctrl, pinctrl
 
@@ -24,7 +24,7 @@ CLK_HZ = 40_000_000
 
 
 def _entry(program):
-    """Baslangic adresi: 'entry' label'i varsa o (pindirs prologu), yoksa programin basi."""
+    """Start address: the 'entry' label if present (pindirs prologue), else the program start."""
     return program.LABELS.get("entry", program.BASE)
 
 
@@ -33,7 +33,7 @@ def _has_side_set(program):
 
 
 class UartTx:
-    """uart_tx.haay / uart_tx_wrap.haay: 8N1, 8 tick/bit."""
+    """uart_tx.haay / uart_tx_wrap.haay: 8N1, 8 ticks/bit."""
     TICKS = 8
 
     def __init__(self, emu, sm, program, pin, baud, clk_hz=CLK_HZ):
@@ -48,7 +48,7 @@ class UartTx:
 
 
 class UartRx:
-    """uart_rx.haay / uart_rx_wrap.haay: 8N1, 16 tick/bit; word basina bir byte, [31:24]."""
+    """uart_rx.haay / uart_rx_wrap.haay: 8N1, 16 ticks/bit; one byte per word, [31:24]."""
     TICKS = 16
 
     def __init__(self, emu, sm, program, pin, baud, clk_hz=CLK_HZ):
@@ -63,8 +63,8 @@ class UartRx:
 
 class SpiMaster:
     """spi_master.haay, spi_master_v2.haay (side-set), spi_mode1/2/3.haay. MSB first.
-    CS = sck + 1, bir uio pininde (8..15) pull-up ile. div: CLKDIV tamsayisi; SCK frekansi
-    programin bit basina tick sayisina baglidir (baslikta: mode 0 6, v2 5, mode 1/3 7)."""
+    CS = sck + 1, on a uio pin (8..15) with a pull-up. div: integer CLKDIV; the SCK frequency
+    depends on the program's ticks per bit (in the header: mode 0 6, v2 5, mode 1/3 7)."""
 
     def __init__(self, emu, sm, program, mosi, sck, miso, div=1, frac=0):
         if not 8 <= sck + 1 <= 15:
@@ -76,10 +76,10 @@ class SpiMaster:
                               out_shiftdir=1, start_addr=_entry(program), in_base=miso,
                               in_shiftdir=1),
                       execctrl(program, side_base=sck if side else 0))
-        self._init = True                # ilk word: MOSI cikisini ac ([31] = 1)
+        self._init = True                # first word: enable the MOSI output ([31] = 1)
 
     def transfer(self, data):
-        """Bir CS penceresi: data'yi gonderir, ayni anda okunan byte'lari dondurur."""
+        """One CS window: sends data, returns the bytes read at the same time."""
         if not data:
             return b""
         words = [((b & 0xFF) << 24) | ((i == len(data) - 1) << 23) for i, b in enumerate(data)]
@@ -87,7 +87,7 @@ class SpiMaster:
             words.insert(0, 1 << 31)
             self._init = False
         rx = self.emu.transfer(self.sm, words, len(data))
-        return bytes(w & 0xFF for w in rx)           # v2: bit 8 fazladan ornek
+        return bytes(w & 0xFF for w in rx)           # v2: bit 8 is an extra sample
 
 
 class I2cNack(ProtoEmuError):
@@ -95,8 +95,8 @@ class I2cNack(ProtoEmuError):
 
 
 class I2cMaster:
-    """i2c_master.haay, i2c_master_fast.haay (10 tick/bit), i2c_master_v2.haay (side-set,
-    9 tick/bit). SDA = sda, SCL = sda + 1, ikisi de uio pininde (8..15) pull-up ile."""
+    """i2c_master.haay, i2c_master_fast.haay (10 ticks/bit), i2c_master_v2.haay (side-set,
+    9 ticks/bit). SDA = sda, SCL = sda + 1, both on a uio pin (8..15) with a pull-up."""
 
     def __init__(self, emu, sm, program, sda, freq=100_000, clk_hz=CLK_HZ):
         if not 8 <= sda <= 14:
@@ -111,23 +111,23 @@ class I2cMaster:
         else:
             fields.update(set_base=sda + 1, set_count=1)
             ex = execctrl(program)
-        # SCL frekansi bir ust sinir: bolucu yukari yuvarlanir
+        # the SCL frequency is an upper limit: the divider is rounded up
         emu.configure(sm, clkdiv_for(clk_hz, ticks * freq, up=True), pinctrl(**fields), ex)
-        self._shift = 22 if self.v2 else 21          # BYTE'in 9 biti: [30:22] / [29:21]
+        self._shift = 22 if self.v2 else 21          # the 9 bits of BYTE: [30:22] / [29:21]
 
-    # --- host word'leri (program basliklari) ---
-    START = (0b10 << 30) | (0b01 << 28)               # SDA birak, sonra cek
-    STOP = (0b11 << 30) | (0b10 << 28)                # SDA cek, sonra birak
+    # --- host words (program headers) ---
+    START = (0b10 << 30) | (0b01 << 28)               # release SDA, then pull
+    STOP = (0b11 << 30) | (0b10 << 28)                # pull SDA, then release
 
     def _wr(self, byte):
-        return ((~byte & 0xFF) << 1) << self._shift   # pindirs 1 = 0'a cek; ACK icin birak
+        return ((~byte & 0xFF) << 1) << self._shift   # pindirs 1 = pull to 0; release for ACK
 
     def _rd(self, ack):
-        return int(ack) << self._shift                # 8 bit birak; 9. bit 1 = ACK
+        return int(ack) << self._shift                # release 8 bits; the 9th bit 1 = ACK
 
     def _run(self, words):
         rx = self.emu.transfer(self.sm, words, sum(1 for w in words if w >> 31 == 0))
-        return [((w >> 1) & 0xFF, w & 1) for w in rx]  # (data, ack biti: 0 = ACK)
+        return [((w >> 1) & 0xFF, w & 1) for w in rx]  # (data, ack bit: 0 = ACK)
 
     @staticmethod
     def _check(res, what):
@@ -136,7 +136,7 @@ class I2cMaster:
                 raise I2cNack("%s: no ACK for byte %d" % (what, i))
 
     def probe(self, addr):
-        """Adreste bir cihaz ACK veriyor mu."""
+        """Does a device at the address give ACK."""
         (_, nack), = self._run([self.START, self._wr(addr << 1), self.STOP])
         return not nack
 
@@ -149,13 +149,13 @@ class I2cMaster:
         return self.write_read(addr, b"", n)
 
     def write_read(self, addr, data, n):
-        """data'yi yazar (bos degilse), repeated START ile n byte okur: son byte NACK."""
+        """Writes data (if not empty), reads n bytes with a repeated START; last byte is NACKed."""
         words = []
         if data:
             words += [self.START, self._wr(addr << 1)] + [self._wr(b) for b in data]
         words += [self.START, self._wr((addr << 1) | 1)]
         words += [self._rd(i < n - 1) for i in range(n)] + [self.STOP]
         res = self._run(words)
-        head = len(res) - n                           # yazilan byte'lar + okuma adresi
+        head = len(res) - n                           # written bytes + read address
         self._check(res[:head], "read from 0x%02X" % addr)
         return bytes(d for d, _ in res[head:])

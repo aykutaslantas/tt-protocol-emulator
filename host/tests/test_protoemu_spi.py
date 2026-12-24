@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-host/protoemu_spi.py: pin seviyesinde bir SPI hedef modeline karsi. Model cipin MISO
-davranisinin yazilim icin en kotu halini kullanir: bir sonraki bit SCK yukselen kenarinda
-hemen surulur.
+host/protoemu_spi.py: against a pin-level SPI target model. The model uses the chip's
+worst-case MISO behavior for software: the next bit is driven immediately on the SCK
+rising edge.
 """
 
 import os
@@ -16,11 +16,11 @@ from protoemu_spi import BitBangSpi  # noqa: E402
 
 
 class Target:
-    """CS dusunce basa doner; SCK yukselen kenarinda MOSI'yi alir ve MISO'yu kaydirir."""
+    """Returns to the start on CS falling; takes MOSI on the SCK rising edge and shifts MISO."""
 
     def __init__(self, reply=b""):
         self.reply = reply
-        self.cs, self.sck, self.mosi = 0, 1, 0     # transport bunlari idle'a cekmeli
+        self.cs, self.sck, self.mosi = 0, 1, 0     # the transport must pull these to idle
         self.bits, self.frames, self.log = [], [], []
 
     def miso(self):
@@ -32,7 +32,7 @@ class Target:
         old = getattr(self, name)
         setattr(self, name, v)
         if old != v:
-            self.log.append((name, v))             # sadece kenarlar
+            self.log.append((name, v))             # only the edges
         if name == "cs" and old != v:
             if v:
                 assert len(self.bits) % 8 == 0 and self.sck == 0
@@ -59,7 +59,7 @@ class Pin:
 def make(reply=b"", **kw):
     t = Target(reply)
     spi = BitBangSpi(Pin(t, "cs"), Pin(t, "sck"), Pin(t, "mosi"), Pin(t, "miso"), **kw)
-    del t.frames[:]                 # model CS low baslar: kurulumdaki yukselme frame degil
+    del t.frames[:]                 # the model starts with CS low: the rise in setup is not a frame
     return t, spi
 
 
@@ -92,9 +92,9 @@ def test_delay_after_every_edge():
     del events[:]
     spi.xfer(b"\x55")
     edges = [i for i, e in enumerate(events) if e != "d" and e[0] in ("cs", "sck")]
-    for a, b in zip(edges, edges[1:]):          # SCK'nin iki fazi da, CS setup/hold da
+    for a, b in zip(edges, edges[1:]):          # both SCK phases, and CS setup/hold too
         assert "d" in events[a + 1:b], (events[a], events[b])
-    assert events[-1] == "d"                    # frame'ler arasi CS high
+    assert events[-1] == "d"                    # CS high between frames
 
 
 def test_frame_closed_after_interrupt():

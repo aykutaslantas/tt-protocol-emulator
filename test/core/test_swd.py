@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-SWD host testleri (core seviyesinde).
+SWD host tests (core level).
 
-Program: tools/programs/swd.haay (assembler ile derlenir). Karsi taraf: SWD target modeli
-test/common/models/swd.py (ayni model ISS ve system testlerinde de kullaniliyor).
-SWCLK uo_out[0]'da, SWDIO uio[0]'da (pull-up). Clock 40 MHz. Cipteki iki kademeli giris
-senkronizeri (project.v) core'da yok; pad modeli SWDIO'yu 2 clock geciktirerek modeller.
+Program: tools/programs/swd.haay (compiled with the assembler). The other side: the SWD target model
+test/common/models/swd.py (the same model is also used in the ISS and system tests).
+SWCLK on uo_out[0], SWDIO on uio[0] (pull-up). Clock 40 MHz. The chip's two-stage input
+synchronizer (project.v) is not in the core; the pad model models SWDIO delayed by 2 clocks.
 """
 
 import os
@@ -31,8 +31,8 @@ DPIDR = 0x2BA01477
 
 
 async def pads(dut, target, edges):
-    """Her clock: SWCLK ve cipin SWDIO'ya surdugu deger hedefe; hattin degeri 2 clock
-    gecikmeyle pins_in'e. SWCLK kenarlari (clock sayisi, seviye) edges'e."""
+    """Every clock: SWCLK and the value the chip drives on SWDIO to the target; the line value
+    to pins_in with a 2 clock delay. The SWCLK edges (clock count, level) to edges."""
     clock, prev, sync = 0, 0, [1, 1]
     while True:
         await FallingEdge(dut.clk)
@@ -50,7 +50,7 @@ async def pads(dut, target, edges):
 
 
 class Host:
-    """Her komut word'u icin bir RX word okur; ACK'e bakip veri fazina karar verir."""
+    """Reads one RX word for every command word; looks at the ACK to decide on the data phase."""
 
     def __init__(self, dut, div):
         self.dut, self.div = dut, div
@@ -95,8 +95,9 @@ async def start(dut, target, div=1):
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_swd_dpidr_timing(dut):
-    """CLKDIV 1: line reset, DPIDR. Komut icinde SWCLK periyodu 8 clock (5 MHz), yuksek 3;
-    target setup/hold ve sure ihlali gormez, SWDIO'yu 75 ns sonra surse de okuma dogru."""
+    """CLKDIV 1: line reset, DPIDR. SWCLK period 8 clocks (5 MHz) within a command, high 3; the
+    target sees no setup/hold or width violation, the read is correct even if it drives SWDIO 75 ns
+    later."""
     target = swd.SwdTarget(DPIDR, t_v=75, t_setup=75, t_hold=75, t_high=75, t_low=125)
     host, edges = await start(dut, target)
     await host.send(swd.line_reset())
@@ -110,8 +111,8 @@ async def test_swd_dpidr_timing(dut):
 
 @cocotb.test(timeout_time=20, timeout_unit="ms")
 async def test_swd_access_clkdiv8(dut):
-    """CLKDIV 8: JTAG'den SWD'ye gecis, DP yaz/oku, AP'ye yaz (bir kez WAIT), posted AP
-    okumasi ve RDBUFF."""
+    """CLKDIV 8: switch from JTAG to SWD, DP write/read, write to the AP (one WAIT), posted AP
+    read and RDBUFF."""
     target = swd.SwdTarget(DPIDR, require_switch=True, waits=1)
     host, _ = await start(dut, target, div=8)
     await host.send(swd.switch_to_swd())

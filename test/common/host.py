@@ -1,19 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-RP2350'yi taklit eden SPI master (bit-bang, mode 0, MSB once).
+SPI master that imitates the RP2350 (bit-bang, mode 0, MSB first).
 
-Sadece cipin pinlerini kullanir (ui_in, uo_out), bu yuzden hem RTL'de hem
-gate-level simulasyonda calisir. Ayni API ileride RP2350 MicroPython
-firmware'inde de kullanilacak.
+Uses only the chip pins (ui_in, uo_out), so it works in both RTL and gate-level
+simulation. The same API will later be used in the RP2350 MicroPython
+firmware.
 """
 
 from cocotb.triggers import Timer
 
-# Pin atamalari
-CS, SCK, MOSI = 4, 5, 6        # ui_in bitleri
-MISO = 7                       # uo_out biti
+# Pin assignments
+CS, SCK, MOSI = 4, 5, 6        # ui_in bits
+MISO = 7                       # uo_out bit
 
-# SPI komutlari
+# SPI commands
 CMD_IMEM_WRITE = 0x01
 CMD_REG_WRITE = 0x02
 CMD_REG_READ = 0x03
@@ -34,7 +34,7 @@ def REG_PINCTRL(n):
     return 0x11 + 2 * n
 
 
-# STATUS alanlari (SM basina 1 bit)
+# STATUS fields (1 bit per SM)
 def tx_full(status, sm):
     return (status >> (0 + sm)) & 1
 
@@ -66,7 +66,7 @@ class ProtoEmuHost:
         self.ui = 1 << CS                       # idle: CS=1, SCK=0, MOSI=0
         dut.ui_in.value = self.ui
 
-    # --- pin seviyesi ---
+    # --- pin level ---
     def _set(self, bit, v):
         if v:
             self.ui |= 1 << bit
@@ -78,28 +78,28 @@ class ProtoEmuHost:
         return (int(self.dut.uo_out.value) >> MISO) & 1
 
     async def xfer(self, data):
-        """Bir CS frame'i. data'yi MOSI'den gonderir, ayni anda MISO'dan
-        okunan byte'lari liste olarak dondurur (SPI full-duplex)."""
+        """One CS frame. Sends data on MOSI, at the same time returns the bytes read
+        from MISO as a list (SPI full-duplex)."""
         rx = []
         self._set(CS, 0)
         await self.half                         # CS setup
         for b in data:
             r = 0
             for i in range(7, -1, -1):
-                self._set(MOSI, (b >> i) & 1)   # mode 0: data SCK low iken degisir
+                self._set(MOSI, (b >> i) & 1)   # mode 0: data changes while SCK is low
                 await self.half
                 self._set(SCK, 1)
-                r = (r << 1) | self._miso()     # master yukselen kenarda ornekler
+                r = (r << 1) | self._miso()     # the master samples on the rising edge
                 await self.half
                 self._set(SCK, 0)
             rx.append(r)
         await self.half
         self._set(CS, 1)
-        for _ in range(4):                      # frame'ler arasi bosluk
+        for _ in range(4):                      # gap between frames
             await self.half
         return rx
 
-    # --- komut seviyesi ---
+    # --- command level ---
     async def imem_write(self, addr, words):
         data = [CMD_IMEM_WRITE, addr]
         for w in words:
@@ -111,7 +111,7 @@ class ProtoEmuHost:
 
     async def reg_read(self, reg):
         rx = await self.xfer([CMD_REG_READ, reg, 0, 0, 0, 0])
-        # byte 0: komut, byte 1: adres, byte 2..5: b3 b2 b1 b0 (bir byte gecikmeli)
+        # byte 0: command, byte 1: address, byte 2..5: b3 b2 b1 b0 (one byte delayed)
         return int.from_bytes(bytes(rx[2:6]), "big")
 
     async def tx_bytes(self, sm, data):
@@ -124,8 +124,9 @@ class ProtoEmuHost:
         await self.xfer(data)
 
     async def rx_read(self, sm, n=1):
-        """SM'in RX FIFO'sundan n word oku. Adres byte'i yok, veri komuttan hemen
-        sonra baslar: rx[0] komut sirasinda (anlamsiz), rx[1..4] 1. word, rx[5..8] 2. ...
-        FIFO'dakinden fazla okunursa fazlasi 0 doner; once STATUS'a bakin (rx_empty)."""
+        """Read n words from the SM's RX FIFO. There is no address byte, the data starts right
+        after the command: rx[0] is during the command (meaningless), rx[1..4] is word 1,
+        rx[5..8] word 2 ... Reading more than the FIFO holds returns 0 for the rest; check
+        STATUS (rx_empty) first."""
         rx = await self.xfer([CMD_RX_READ | sm] + [0] * (4 * n))
         return [int.from_bytes(bytes(rx[1 + 4 * i:5 + 4 * i]), "big") for i in range(n)]
