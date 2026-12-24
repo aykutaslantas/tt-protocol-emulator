@@ -24,7 +24,7 @@ the evidence for each protocol, verification, the FPGA run and the limits.
   formal proofs ([formal.md](docs/formal.md)), netlist equivalence, mutation tests.
 - **Run on real devices:** on a Zybo Z7-20, the unchanged RTL read five I2C sensors and
   ran four protocols on four state machines at once ([fpga.md](docs/fpga.md)).
-- **Sign-off:** setup slack +7.35 ns at the slow corner, DRC / LVS / antenna clean,
+- **Sign-off:** setup slack +7.32 ns at the slow corner, DRC / LVS / antenna clean,
   41 134 cells, 11.3 mW.
 
 ## Documents
