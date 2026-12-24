@@ -40,6 +40,8 @@ class I2sLine:
                 self.edges[name].append((t, v))
         if bclk != self.bclk:
             if bclk:
+                if ws != self.ws or sd != self.sd:     # setup time: none at the sampling edge
+                    self.errors.append(f"WS or SD changed at the BCLK rising edge at {t:g} ns")
                 self.rises.append((t, ws, sd))
                 if self._fall is not None:
                     low = t - self._fall
