@@ -37,8 +37,13 @@ case "$name" in
         pd="spi:clk=clk:miso=data:cs=latch:cpol=1:cpha=0,nes_gamepad"
         ann=nes_gamepad
         expect="A|B + Start|East|Select + North + West|No button is pressed" ;;
+    lin)
+        in=test/sigrok_out/lin_system.vcd
+        pd="uart:rx=bus:baudrate=19200,lin:version=2"
+        ann=lin
+        expect="Break condition|ID: 10 Parity: 1 (ok)|Data: 0x12|Data: 0x34|Checksum: 0x69|ID: 2A Parity: 1 (ok)|Data: 0x00|Data: 0xFF|Data: 0x55|Data: 0xA5|Checksum: 0x9A" ;;
     *)
-        echo "usage: $0 nec|i2s|spdif|mdio|nes" >&2
+        echo "usage: $0 nec|i2s|spdif|mdio|lin|nes" >&2
         exit 2 ;;
 esac
 mkdir -p docs/trial

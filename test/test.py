@@ -1313,6 +1313,82 @@ async def test_mdio_via_spi(dut):
     assert phy.errors == [], phy.errors
 
 
+# ======================================================================
+# LIN 2.x master (flexibility trial, round 2): can_tx.haay sends the header, uart_rx_wrap.haay
+# reads the bus, both unchanged. TXD on uo_out[0], RXD on uio[0]. Model: models/lin.py
+# ======================================================================
+from models import lin                                                   # noqa: E402
+
+
+async def lin_pads(dut, bus, clocks):
+    """The transceiver: TXD to the bus model, the bus level to uio_in[0]."""
+    while True:
+        dut.uio_in.value = bus.step(get_sim_time(unit="ns"), int(dut.uo_out.value) & 1)
+        await ClockCycles(dut.clk, clocks)
+        await FallingEdge(dut.clk)
+
+
+async def lin_read(dut, host, ident, n, bit):
+    """One frame: header out, then the RX words, at the latest until the longest frame is
+    over (bit: clocks per bit)."""
+    await host.tx_words(0, lin.header(lin.pid(ident)))
+    rx = []
+    for _ in range(int(lin.max_bits(n) / 4) + 1):
+        await ClockCycles(dut.clk, 4 * bit)
+        status = await host.reg_read(REG_STATUS)
+        assert not rx_overflow(status, 1), f"RX overflow, STATUS = {status:#07x}"
+        if not rx_empty(status, 1):
+            rx += await host.rx_read(1, 1)
+        if len(rx) == n + 3:
+            break
+    await ClockCycles(dut.clk, 3 * bit)
+    return lin.decode(ident, rx, n)
+
+
+@cocotb.test(timeout_time=60, timeout_unit="ms")
+async def test_lin_master_via_spi(dut):
+    """LIN master, whole chip, 19200 bit/s: two headers, the slave answers with 2 and 4 bytes
+    and the enhanced checksum. The bus is written to sigrok_out/lin_system.vcd for
+    tools/sigrok_decode.sh.
+    At gate level the same programs run 6.5 times faster (the model scales its times)."""
+    if GATE_LEVEL:
+        tx_div, rx_div, bit_ns, step = lin.FAST_TX, lin.FAST_RX, lin.FAST_BIT_NS, 1
+    else:
+        tx_div, rx_div, bit_ns, step = lin.CLKDIV_TX, lin.CLKDIV_RX, lin.BIT_NS, 8
+    bit = int(bit_ns / 25)
+    frames = {0x10: b"\x12\x34", 0x2A: b"\x00\xFF\x55\xA5"}
+    bus = lin.LinBus(frames, bit_ns)
+    host = await start(dut)
+    tx = program("can_tx.haay")
+    rx = asm.assemble_file(os.path.join(PROGRAMS, "uart_rx_wrap.haay"), base=len(tx))
+    await host.imem_write(0, tx.words + rx.words)
+    await host.reg_write(REG_CLKDIV(0), pack_clkdiv(*tx_div))
+    await host.reg_write(REG_CLKDIV(1), pack_clkdiv(*rx_div))
+    await host.reg_write(REG_PINCTRL(0), pack_pinctrl_v1(out_base=0, out_count=1, set_base=0,
+                                                         set_count=1, shiftdir=0))
+    await host.reg_write(REG_PINCTRL(1), pack_pinctrl_v1(out_count=0, set_count=0,
+                                                         start_addr=len(tx), in_base=8,
+                                                         jmp_pin=8, in_shiftdir=0))
+    await host.reg_write(REG_EXECCTRL(0), tx.execctrl)
+    await host.reg_write(REG_EXECCTRL(1), rx.execctrl)
+    cocotb.start_soon(lin_pads(dut, bus, step))
+    await host.reg_write(REG_CTRL, 0b01)            # TX first: its pin is 0 (dominant) until then
+    await ClockCycles(dut.clk, 2 * bit)
+    await host.reg_write(REG_CTRL, 0b11)
+    await ClockCycles(dut.clk, 2 * bit)
+    for ident, data in frames.items():
+        got = await lin_read(dut, host, ident, len(data), bit)
+        dut._log.info(f"LIN ID {ident:#04x}: {got}")
+        assert got == data
+    await ClockCycles(dut.clk, 30 * bit)            # the decoder ends a frame on an idle bus
+    assert bus.log == list(frames)
+    assert bus.errors == [], bus.errors
+    if not GATE_LEVEL:
+        t0 = bus.edges[0][0]
+        edges = [(t - t0, v) for t, v in bus.edges + [(get_sim_time(unit="ns"), 1)]]
+        write_vcd(os.path.join(SIGROK_OUT, "lin_system.vcd"), {"bus": edges}, timescale_ns=100)
+
+
 from models import nes                                                      # noqa: E402
 
 NES_LATCH, NES_CLK, NES_DATA = 0, 1, 8                # uo_out[0], uo_out[1], uio[0]
