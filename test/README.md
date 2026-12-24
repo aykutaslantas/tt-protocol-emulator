@@ -1,47 +1,16 @@
-# Sample testbench for a Tiny Tapeout project
+# Tests
 
-This is a sample testbench for a Tiny Tapeout project. It uses [cocotb](https://docs.cocotb.org/en/stable/) to drive the DUT and check the outputs.
-See below to get started or for more information, check the [website](https://tinytapeout.com/hdl/testing/).
+Every level uses cocotb with Icarus Verilog (`pip install -r requirements.txt`).
 
-## Setting up
+| Folder | What runs | Command |
+|---|---|---|
+| `test/` (this folder) | The whole chip through its SPI host interface at the Tiny Tapeout pins: every protocol program against a device model, plus the host library (`test_host_lib.py`). The same tests run on the gate-level netlist in the GDS workflow. | `make` (RTL), `make GATES=yes` (netlist) |
+| `core/` | The four state machines, FIFOs and instruction memory without the SPI interface; programs fed directly into the FIFOs | `make -C core` |
+| `sm/` | One state machine, instruction by instruction | `make -C sm` |
+| `lockstep/` | RTL and the ISS (`tools/iss.py`) side by side, compared every clock on random programs | `make -C lockstep` |
+| `spi_slave/`, `host_ctrl/` | The SPI target and the command decoder | `make -C spi_slave`, `make -C host_ctrl` |
+| `common/` | The host model (`host.py`), the device models (`models/`) and `vcd.py` | |
 
-1. Edit [Makefile](Makefile) and modify `PROJECT_SOURCES` to point to your Verilog files.
-2. Edit [tb.v](tb.v) and replace `tt_um_example` with your module name.
-
-## How to run
-
-To run the RTL simulation:
-
-```sh
-make -B
-```
-
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
-
-Then run:
-
-```sh
-make -B GATES=yes
-```
-
-If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
-
-```sh
-make -B FST=
-```
-
-This will generate `tb.vcd` instead of `tb.fst`.
-
-## How to view the waveform file
-
-Using GTKWave
-
-```sh
-gtkwave tb.fst tb.gtkw
-```
-
-Using Surfer
-
-```sh
-surfer tb.fst
-```
+The ISS-level tests of the programs are in `tools/tests/` (`python -m pytest tools/tests`).
+Whole-chip tests of the flexibility-trial protocols write their pin waveforms to
+`sigrok_out/`; `tools/sigrok_decode.sh` decodes them with sigrok.

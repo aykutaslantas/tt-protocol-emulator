@@ -1,42 +1,72 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# Tiny Tapeout Verilog Project Template
+# Protocol Emulator
 
-- [Read the documentation for project](docs/info.md)
+A programmable I/O chip for Tiny Tapeout (IHP sg13cmos5l, 8x4 tiles, 40 MHz). Four small
+state machines share a 64-word instruction memory and drive the pins cycle by cycle. A
+host loads programs over SPI; a new protocol is a new program, not a new chip.
 
-## What is Tiny Tapeout?
+**Start here: [the write-up](docs/writeup.md)** (about 15 minutes). It covers the design,
+the evidence for each protocol, verification, the FPGA run and the limits.
 
-Tiny Tapeout is an educational project that aims to make it easier and cheaper than ever to get your digital and analog designs manufactured on a real chip.
+## At a glance
 
-To learn more and get started, visit https://tinytapeout.com.
+- **Protocols:** UART, SPI (modes 0-3), I2C (100 and 400 kHz), 1-Wire, WS2812, HDMI-CEC,
+  PS/2, JTAG, SWD, CAN TX, NEC infrared, I2S and S/PDIF, plus pulse measurement and a
+  time-stamped bus sniffer. 24 programs, 7 to 26 instructions each.
+- **Flexible after the freeze:** the RTL was frozen on 9 December; SPI modes 1-3, I2C
+  Fast-mode, PS/2, JTAG, SWD and CAN TX were added afterwards as programs only. In a
+  [flexibility trial](docs/flexibility_trial.md) a public random number then picked three
+  protocols the chip had never run (NEC infrared, I2S, S/PDIF); all three were written for
+  the frozen chip within the 72-hour window and decoded by sigrok's own decoders.
+- **Verified in layers:** an independent ISS in lockstep with the RTL, device models that
+  check each protocol's specification, whole-chip tests at RTL and gate level, unbounded
+  formal proofs ([formal.md](docs/formal.md)), netlist equivalence, mutation tests.
+- **Run on real devices:** on a Zybo Z7-20, the unchanged RTL read five I2C sensors and
+  ran four protocols on four state machines at once ([fpga.md](docs/fpga.md)).
+- **Sign-off:** setup slack +7.35 ns at the slow corner, DRC / LVS / antenna clean,
+  41 134 cells, 11.3 mW.
 
-## Set up your Verilog project
+## Documents
 
-1. Add your Verilog files to the `src` folder.
-2. Edit the [info.yaml](info.yaml) and update information about your project, paying special attention to the `source_files` and `top_module` properties. If you are upgrading an existing Tiny Tapeout project, check out our [online info.yaml migration tool](https://tinytapeout.github.io/tt-yaml-upgrade-tool/).
-3. Edit [docs/info.md](docs/info.md) and add a description of your project.
-4. Adapt the testbench to your design. See [test/README.md](test/README.md) for more information.
+| Document | Contents |
+|---|---|
+| [writeup.md](docs/writeup.md) | The submission write-up |
+| [info.md](docs/info.md) | Datasheet: pinout, how to test |
+| [isa.md](docs/isa.md) | Instruction set and timing contract |
+| [host.md](docs/host.md) | SPI host interface and the MicroPython library |
+| [assembler.md](docs/assembler.md) | Assembler and the example programs |
+| [iss.md](docs/iss.md) | Instruction-set simulator |
+| [protocols.md](docs/protocols.md) | Every protocol, its evidence tier and the analysis of the ones out of reach |
+| [formal.md](docs/formal.md) | Formal proofs and netlist equivalence |
+| [fpga.md](docs/fpga.md) | FPGA prototype, measurements and captures |
+| [flexibility_trial.md](docs/flexibility_trial.md) | Rules, draw and results of the random protocol trial |
 
-The GitHub action will automatically build the ASIC files using [LibreLane](https://www.zerotoasiccourse.com/terminology/librelane/).
+## Try it
 
-## Enable GitHub actions to build the results page
+```sh
+pip install -r test/requirements.txt              # cocotb; Icarus Verilog must be installed
+python -m pytest tools/tests host/tests           # assembler, ISS, programs
+make -C test                                      # whole chip through its SPI interface
+make -C formal                                    # formal proofs (OSS CAD Suite in PATH)
+python tools/asm.py -f module tools/programs/uart_tx.haay -o uart_tx.py   # assemble a program
+```
 
-- [Enabling GitHub Pages](https://tinytapeout.com/faq/#my-github-action-is-failing-on-the-pages-part)
+On hardware, the library in [host/](host) runs on the RP2350 of the Tiny Tapeout board;
+[host.md](docs/host.md) shows how to load a program and move data.
 
-## Resources
+## Repository
 
-- [FAQ](https://tinytapeout.com/faq/)
-- [Digital design lessons](https://tinytapeout.com/digital_design/)
-- [Learn how semiconductors work](https://tinytapeout.com/siliwiz/)
-- [Join the community](https://tinytapeout.com/discord)
-- [Build your design locally](https://www.tinytapeout.com/guides/local-hardening/)
+| Folder | Contents |
+|---|---|
+| `src/` | RTL (Verilog), top module `tt_um_aykutaslantas_protoemu` |
+| `tools/` | Assembler, ISS, example programs (`tools/programs/*.haay`) and their tests |
+| `host/` | MicroPython host library and its tests |
+| `test/` | cocotb tests: unit, core, lockstep, whole chip |
+| `formal/` | SymbiYosys proofs and the eqy netlist equivalence check |
+| `fpga/` | Zybo Z7-20 wrapper, build script, bare-metal SPI bridge, demos |
 
-## What next?
+## Team
 
-- [Submit your design to the next shuttle](https://app.tinytapeout.com/).
-- Edit [this README](README.md) and explain your design, how it works, and how to test it.
-- Share your project on your social network of choice:
-  - LinkedIn [#tinytapeout](https://www.linkedin.com/search/results/content/?keywords=%23tinytapeout) [@TinyTapeout](https://www.linkedin.com/company/100708654/)
-  - Mastodon [#tinytapeout](https://chaos.social/tags/tinytapeout) [@matthewvenn](https://chaos.social/@matthewvenn)
-  - X (formerly Twitter) [#tinytapeout](https://twitter.com/hashtag/tinytapeout) [@tinytapeout](https://twitter.com/tinytapeout)
-  - Bluesky [@tinytapeout.com](https://bsky.app/profile/tinytapeout.com)
+Aykut İsmet Aslantaş and Hayrunisa İçlek, for the Jane Street × Tiny Tapeout Protocol
+Emulator competition. Licensed under Apache 2.0.

@@ -1,9 +1,9 @@
 # Tiny Tapeout project information
 project:
-  title:        "Protocol Emulator"     
-  author:       "Aykut Ismet Aslantas, Hayrunisa Iclek"     
-  discord:      ""      
-  description:  "Programmable state-machine engine that bit-bangs serial protocols (UART, SPI, I2C)"      
+  title:        "Protocol Emulator"
+  author:       "Aykut Ismet Aslantas, Hayrunisa Iclek"
+  discord:      ""
+  description:  "Four programmable state machines that run serial protocols as small programs loaded over SPI (UART, SPI, I2C, JTAG, SWD, CAN, IR, I2S, S/PDIF and more)"
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     40000000       # Clock frequency in Hz (or 0 if not applicable)
 
@@ -29,14 +29,14 @@ project:
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
   # Inputs
-  ui[0]: ""
-  ui[1]: ""
-  ui[2]: ""
-  ui[3]: ""
+  ui[0]: "SM input 0"
+  ui[1]: "SM input 1"
+  ui[2]: "SM input 2"
+  ui[3]: "SM input 3"
   ui[4]: "SPI CS_n"
   ui[5]: "SPI SCK"
   ui[6]: "SPI MOSI"
-  ui[7]: ""
+  ui[7]: "SM input 7"
 
   # Outputs
   uo[0]: "SM pin 0"
