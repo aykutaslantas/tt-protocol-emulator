@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""imem.v unit testleri."""
+"""imem.v unit tests."""
 
 import random
 
@@ -21,7 +21,7 @@ async def setup(dut):
 
 
 async def write(dut, addr, data):
-    """Bir word yaz: dusen kenarda sur, yukselen kenarda yazilir."""
+    """Write a word: drive on the falling edge, written on the rising edge."""
     dut.we.value = 1
     dut.waddr.value = addr
     dut.wdata.value = data
@@ -30,15 +30,15 @@ async def write(dut, addr, data):
 
 
 async def read(dut, addrs):
-    """4 porta 4 adres ver, combinational cikisi oku (clock beklemeden)."""
+    """Give 4 addresses to the 4 ports, read the combinational output (no clock wait)."""
     dut.raddr.value = sum(a << (i * AW) for i, a in enumerate(addrs))   # Concat
-    await Timer(1, unit="ns")                                           # sinyaller otursun
+    await Timer(1, unit="ns")                                           # let the signals settle
     packed = int(dut.rdata.value)
     return [(packed >> (i * WIDTH)) & 0xFFFF for i in range(NPORTS)]    # Slice
 
 
 async def fill(dut):
-    """Butun adresleri rastgele degerlerle doldur, modeli dondur."""
+    """Fill all addresses with random values, return the model."""
     model = [random.getrandbits(WIDTH) for _ in range(WORDS)]
     for addr, data in enumerate(model):
         await write(dut, addr, data)
@@ -47,44 +47,44 @@ async def fill(dut):
 
 @cocotb.test()
 async def test_write_read_all_ports(dut):
-    """64 adresin hepsi, 4 portun her birinden dogru okunmali."""
+    """All 64 addresses must read correctly from each of the 4 ports."""
     await setup(dut)
     model = await fill(dut)
 
-    # 4 port ayni adresi okuyor
+    # 4 ports read the same address
     for addr in range(WORDS):
         got = await read(dut, [addr] * NPORTS)
-        assert got == [model[addr]] * NPORTS, f"adres {addr}: {[hex(v) for v in got]}"
+        assert got == [model[addr]] * NPORTS, f"address {addr}: {[hex(v) for v in got]}"
 
-    # 4 port farkli adresleri okuyor
+    # 4 ports read different addresses
     for base in range(WORDS):
         addrs = [(base + 16 * p) % WORDS for p in range(NPORTS)]
         got = await read(dut, addrs)
-        assert got == [model[a] for a in addrs], f"adresler {addrs}"
+        assert got == [model[a] for a in addrs], f"addresses {addrs}"
 
 
 @cocotb.test()
 async def test_write_timing(dut):
-    """Yazma cycle'inda okuma eski degeri, bir sonraki cycle'da yeni degeri vermeli."""
+    """In the write cycle the read gives the old value, in the next cycle the new value."""
     await setup(dut)
     await write(dut, 5, 0xAAAA)
 
-    # Ayni cycle'da adres 5'e 0x5555 yaziyoruz ve adres 5'i okuyoruz
+    # In the same cycle we write 0x5555 to address 5 and read address 5
     dut.we.value = 1
     dut.waddr.value = 5
     dut.wdata.value = 0x5555
     got = await read(dut, [5, 5, 5, 5])
-    assert got == [0xAAAA] * NPORTS, "Yazma cycle'inda eski deger okunmali"
+    assert got == [0xAAAA] * NPORTS, "The old value must be read in the write cycle"
 
-    await FallingEdge(dut.clk)          # yukselen kenar: yazma gerceklesti
+    await FallingEdge(dut.clk)          # rising edge: the write happened
     dut.we.value = 0
     got = await read(dut, [5, 5, 5, 5])
-    assert got == [0x5555] * NPORTS, "Bir sonraki cycle'da yeni deger okunmali"
+    assert got == [0x5555] * NPORTS, "The new value must be read in the next cycle"
 
 
 @cocotb.test()
 async def test_random(dut):
-    """Rastgele yazma + 4 porttan rastgele okuma, Python listesi golden model."""
+    """Random writes + random reads from the 4 ports, Python list as golden model."""
     await setup(dut)
     model = await fill(dut)
     collisions = 0
@@ -95,13 +95,13 @@ async def test_random(dut):
         wdata = random.getrandbits(WIDTH)
         addrs = [random.randrange(WORDS) for _ in range(NPORTS)]
         if we and random.random() < 0.2:
-            addrs[random.randrange(NPORTS)] = waddr     # bazen bilerek ayni adres
+            addrs[random.randrange(NPORTS)] = waddr     # sometimes the same address on purpose
 
         dut.we.value = we
         dut.waddr.value = waddr
         dut.wdata.value = wdata
         got = await read(dut, addrs)
-        assert got == [model[a] for a in addrs], f"adresler {addrs}"
+        assert got == [model[a] for a in addrs], f"addresses {addrs}"
         if we and waddr in addrs:
             collisions += 1
 
@@ -110,5 +110,5 @@ async def test_random(dut):
             model[waddr] = wdata
 
     dut.we.value = 0
-    dut._log.info(f"Coverage: ayni cycle'da ayni adrese yazma+okuma = {collisions}")
-    assert collisions > 0, "Yazma/okuma cakismasi hic test edilmedi"
+    dut._log.info(f"Coverage: write+read of the same address in the same cycle = {collisions}")
+    assert collisions > 0, "Write/read collision was never tested"

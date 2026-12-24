@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-host/protoemu_protocols.py birim testleri (CPython, pytest).
+host/protoemu_protocols.py unit tests (CPython, pytest).
 
-Host word'leri ve register degerleri bagimsiz kaynaklarla karsilastirilir: testlerin
-kodlayicilari (test/common/protoemu.py) ve program basliklarindaki CLKDIV ornekleri.
-Akis: FakeChip'e (test_protoemu_host.py) 'push block' kuralina uyan sahte bir SM baglanir:
-RX FIFO doluyken TX'ten word almaz, gercek programlar gibi.
+Host words and register values are compared against independent sources: the encoders of the
+tests (test/common/protoemu.py) and the CLKDIV examples in the program headers.
+Flow: a fake SM that obeys the 'push block' rule is attached to FakeChip (test_protoemu_host.py):
+it takes no word from TX while the RX FIFO is full, like the real programs.
 """
 
 import pathlib
@@ -29,8 +29,8 @@ def regs(chip, sm):
 
 
 def blocking_sm(sm, answer):
-    """Her frame'de: RX FIFO'da yer varsa TX'ten bir word alir ve answer(word) None degilse
-    cevabi RX'e koyar (push block: yer yoksa beklemede kalir)."""
+    """On every frame: if there is room in the RX FIFO, takes one word from TX and, if
+    answer(word) is not None, puts the response in RX (push block: waits if there is no room)."""
     taken = []
 
     def step(chip):
@@ -57,7 +57,7 @@ def test_uart_rx_config():
     mod, prog = module("uart_rx_wrap")
     chip = FakeChip()
     pp.UartRx(ph.ProtoEmu(chip), 1, mod, pin=8, baud=115200)
-    assert regs(chip, 1) == (ph.clkdiv(21, 180),                # uart_rx_wrap.haay basligi
+    assert regs(chip, 1) == (ph.clkdiv(21, 180),                # header of uart_rx_wrap.haay
                              ref.pack_pinctrl_v1(out_count=0, set_count=0, in_base=8, jmp_pin=8),
                              prog.execctrl)
 
@@ -84,8 +84,8 @@ def test_spi_config(name):
 
 
 def spi_target():
-    """Sahte target: ilk word (init) cevapsiz, her byte'a ters byte (+ v2'deki bit 8).
-    Init'i degerinden degil sirasindan taniyoruz: 0x80 byte'i da [31]'i set eder."""
+    """Fake target: the first word (init) gets no response, each byte gets the inverted byte
+    (+ bit 8 in v2). We recognize init by its order, not its value: a 0x80 byte also sets [31]."""
     first = [True]
 
     def answer(w):
@@ -97,8 +97,8 @@ def spi_target():
 
 
 def test_spi_words_match_test_encoder_and_no_deadlock():
-    """10 byte (iki FIFO'dan fazla): once send sonra receive kilitlenirdi, transfer bitirir.
-    Word'ler testlerin kodlayicisiyla ayni; ilk transferde once init."""
+    """10 bytes (more than two FIFOs): send then receive would deadlock, transfer finishes.
+    The words are the same as the tests' encoder; init first in the first transfer."""
     mod, _ = module("spi_master")
     step, taken = blocking_sm(0, spi_target())
     chip = FakeChip(step)
@@ -110,7 +110,7 @@ def test_spi_words_match_test_encoder_and_no_deadlock():
 
 
 def test_send_then_receive_would_deadlock():
-    """transfer'in nedeni: ayni sahte SM'e once send() 4'ten fazla word'de takilir."""
+    """The reason for transfer: send() to the same fake SM gets stuck at more than 4 words."""
     step, _ = blocking_sm(0, spi_target())
     emu = ph.ProtoEmu(FakeChip(step), max_polls=50)
     with pytest.raises(ph.ProtoEmuError, match="TX FIFO full"):
@@ -129,7 +129,7 @@ def test_spi_cs_must_be_uio():
 @pytest.mark.parametrize("name,freq,div", [
     ("i2c_master", 100_000, (40, 0)),          # i2c_master.haay: CLKDIV 40 -> 100 kHz
     ("i2c_master_fast", 400_000, (10, 0)),     # i2c_master_fast.haay: CLKDIV 10 -> 400 kHz
-    ("i2c_master_v2", 100_000, (44, 114)),     # i2c_master_v2.haay basligi
+    ("i2c_master_v2", 100_000, (44, 114)),     # header of i2c_master_v2.haay
     ("i2c_master_v2", 400_000, (11, 29)),
 ])
 def test_i2c_config(name, freq, div):
@@ -148,8 +148,8 @@ def test_i2c_config(name, freq, div):
 
 
 class FakeI2c:
-    """Host word'lerini cozen sahte SM + target: adres 0x50 ACK verir, yazilanlari toplar,
-    okumada mem'den verir. v2: BYTE'in 9 biti [30:22], v1: [29:21]."""
+    """Fake SM + target that decodes the host words: ACKs address 0x50, collects what is written,
+    serves reads from mem. v2: the 9 bits of BYTE are [30:22], v1: [29:21]."""
 
     def __init__(self, shift, mem=b"\x11\x22\x33\x44"):
         self.shift, self.mem = shift, mem
@@ -161,12 +161,12 @@ class FakeI2c:
             self.addr = None
             return None
         bits = (w >> self.shift) & 0x1FF
-        if self.addr is None:                           # START'tan sonraki ilk byte: adres
+        if self.addr is None:                           # first byte after START: address
             a = ~(bits >> 1) & 0xFF
             self.addr = a
             self.log.append(("A", a))
             return (a << 1) | (0 if a >> 1 == 0x50 else 1)
-        if self.addr & 1:                               # okuma: target surer, master ACK'ler
+        if self.addr & 1:                               # read: the target drives, the master ACKs
             d = self.mem[self.idx]
             self.idx += 1
             self.log.append(("R", d, bits & 1))
@@ -190,7 +190,7 @@ def test_i2c_write_read_probe(name):
                         "S", ("A", 0xA0), ("W", 0x10),
                         "S", ("A", 0xA1), ("R", 0x11, 1), ("R", 0x22, 1), ("R", 0x33, 0), "P",
                         "S", ("A", 0xA0), "P", "S", ("A", 0xA2), "P"]
-    if not prog.side_set:                               # v1: testlerin kodlayicisiyla ayni
+    if not prog.side_set:                               # v1: same as the tests' encoder
         assert taken[:6] == [ref.i2c_start(), ref.i2c_write(0xA0), ref.i2c_write(0x10),
                              ref.i2c_write(0xDE), ref.i2c_write(0xAD), ref.i2c_stop()]
         assert taken[11:14] == [ref.i2c_read(True), ref.i2c_read(True), ref.i2c_read(False)]

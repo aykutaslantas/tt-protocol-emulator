@@ -1,32 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-onewire.py - 1-Wire target modeli (standart hiz): reset/presence, ROM komutlari,
-scratchpad, CRC8 ve master zamanlamasinin denetimi.
+onewire.py - 1-Wire target model (standard speed): reset/presence, ROM commands,
+scratchpad, CRC8 and checking of the master timing.
 
-Hat open-drain ve pull-up'li: master da target da hatti sadece 0'a cekebilir.
-Model zamanla ilerler: her ornekte hattin seviyesini alir, hatti cekip cekmedigini dondurur.
+The line is open-drain with a pull-up: both master and target can only pull it to 0.
+The model advances in time: it takes the line level at each sample and returns whether it pulls.
 
     dev = OneWireTarget(rom=OneWireTarget.make_rom(0x2D, 0x0123456789AB))
-    dev = OneWireTarget(rom, read0_low=READ0_LOW_MIN)   # en kotu durum cihazi
-    pull = dev.step(t_ns, line)     # line: hattin seviyesi (cekmeler dahil); pull: 0'a cek
-    dev.errors                      # zamanlama ve protokol ihlalleri (zaman, aciklama)
-    dev.log                         # olaylar: ("reset",), ("rx", byte), ("tx", byte)
+    dev = OneWireTarget(rom, read0_low=READ0_LOW_MIN)   # worst-case device
+    pull = dev.step(t_ns, line)     # line: line level (pulls included); pull: pull to 0
+    dev.errors                      # timing and protocol violations (time, description)
+    dev.log                         # events: ("reset",), ("rx", byte), ("tx", byte)
 
-Master zamanlamasi (us), denetlenen sinirlar:
-  reset   : dusuk >= 480
-  yazma 1 : dusuk 1..15          yazma 0 : dusuk 60..120
-  slot    : iki slot baslangici arasi >= 61 (60 + 1 recovery)
-Target zamanlamasi (us):
-  presence: reset bittikten 30 sonra, 120 boyunca dusuk
-  okuma 0 : slot basindan itibaren read0_low boyunca dusuk. Varsayilan 30 (tipik
-            cihaz); READ0_LOW_MIN = 15 standardin izin verdigi en kisa sure: master
-            hatti 15 us'den once orneklemeli
-  yazilan biti slot basindan 30 sonra ornekler
+Master timing (us), the limits that are checked:
+  reset   : low >= 480
+  write 1 : low 1..15            write 0 : low 60..120
+  slot    : >= 61 between two slot starts (60 + 1 recovery)
+Target timing (us):
+  presence: 30 after reset ends, low for 120
+  read 0  : low for read0_low from the slot start. Default 30 (typical
+            device); READ0_LOW_MIN = 15 is the shortest time the standard allows: the master
+            must sample the line before 15 us
+  samples the written bit 30 after the slot start
 
-Komutlar (byte'lar LSB once):
-  ROM      : 0x33 READ ROM (8 byte gonderir), 0xCC SKIP ROM
-  islev    : 0x4E WRITE SCRATCHPAD (sonraki byte'lar, en fazla 8),
-             0xBE READ SCRATCHPAD (8 byte + CRC8)
+Commands (bytes LSB first):
+  ROM      : 0x33 READ ROM (sends 8 bytes), 0xCC SKIP ROM
+  function : 0x4E WRITE SCRATCHPAD (following bytes, at most 8),
+             0xBE READ SCRATCHPAD (8 bytes + CRC8)
 """
 
 US = 1000.0                      # ns
@@ -38,15 +38,15 @@ SLOT_MIN = 61 * US
 PRESENCE_WAIT = 30 * US
 PRESENCE_LOW = 120 * US
 SAMPLE_AT = 30 * US
-READ0_LOW = 30 * US              # tipik cihaz
-READ0_LOW_MIN = 15 * US          # en kotu durum: cihaz 0 bitini sadece 15 us tutar
+READ0_LOW = 30 * US              # typical device
+READ0_LOW_MIN = 15 * US          # worst case: the device holds the 0 bit only 15 us
 
 READ_ROM, SKIP_ROM = 0x33, 0xCC
 WRITE_SCRATCHPAD, READ_SCRATCHPAD = 0x4E, 0xBE
 
 
 def crc8(data):
-    """1-Wire CRC8: x^8 + x^5 + x^4 + 1, LSB once (yansitilmis polinom 0x8C)."""
+    """1-Wire CRC8: x^8 + x^5 + x^4 + 1, LSB first (reflected polynomial 0x8C)."""
     crc = 0
     for byte in data:
         for _ in range(8):
@@ -70,19 +70,19 @@ class OneWireTarget:
         self.errors = []
         self.log = []
         self._line = 1
-        self._fall = None            # son dusen kenar (master'in slot ya da reset baslangici)
+        self._fall = None            # last falling edge (start of the master's slot or reset)
         self._rise = None
-        self._pull_until = None      # hatti bu zamana kadar cekiyoruz
+        self._pull_until = None      # we pull the line until this time
         self._pull_from = None
-        self._sample_at = None       # yazilan biti bu zamanda ornekle
+        self._sample_at = None       # sample the written bit at this time
         self._state = "idle"         # idle, rom, func, write_sp
         self._rx_bits = []
         self._tx_bits = []
-        self._sending = False        # bu slotta biz bit gonderiyoruz
+        self._sending = False        # we are sending a bit in this slot
 
     @staticmethod
     def make_rom(family, serial):
-        """family (8 bit) + serial (48 bit, LSB once) + CRC8."""
+        """family (8 bit) + serial (48 bit, LSB first) + CRC8."""
         body = bytes([family]) + serial.to_bytes(6, "little")
         return body + bytes([crc8(body)])
 
@@ -116,7 +116,7 @@ class OneWireTarget:
         self._fall = t
         if self._state == "idle":
             return
-        if self._tx_bits:                                    # okuma slotu: biz gonderiyoruz
+        if self._tx_bits:                                    # read slot: we are sending
             self._sending = True
             bit = self._tx_bits.pop(0)
             if bit == 0:
@@ -134,7 +134,7 @@ class OneWireTarget:
             self._reset(t)
             return
         if self._sending or self._state == "idle":
-            return                                           # kendi bitimiz ya da reset bekleniyor
+            return                                           # our own bit or waiting for reset
         if WRITE1[0] <= low <= WRITE1[1] or WRITE0[0] <= low <= WRITE0[1]:
             return
         self._error(t, f"low time {low / US:g} us is neither a 1 (1..15 us), "

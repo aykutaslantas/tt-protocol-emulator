@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-JTAG master testleri (core seviyesinde).
+JTAG master tests (core level).
 
-Program: tools/programs/jtag.haay (assembler ile derlenir). Karsi taraf: JTAG TAP modeli
-test/common/models/jtag.py (ayni model ISS ve system testlerinde de kullaniliyor).
-TDI, TMS, TCK uo_out[0..2]'de (surulmuyorsa 0), TDO uio[0]'da. Clock 40 MHz.
-Core'da giris senkronizeri yok (project.v'de): pad modeli TDO'yu 2 clock geciktirerek verir,
-boylece program cipteki gibi okur. TDO gecikme toleransi ISS'te olculuyor.
+Program: tools/programs/jtag.haay (compiled with the assembler). The other side: the JTAG TAP model
+test/common/models/jtag.py (the same model is also used in the ISS and system tests).
+TDI, TMS, TCK on uo_out[0..2] (0 if not driven), TDO on uio[0]. Clock 40 MHz.
+The core has no input synchronizer (it is in project.v): the pad model gives TDO delayed by 2
+clocks, so the program reads it as on the chip. The TDO delay tolerance is measured in the ISS.
 """
 
 import os
@@ -39,10 +39,10 @@ def jtag_pinctrl():
 
 
 async def pads(dut, target, edges):
-    """Her clock: uo pinleri (surulmuyorsa 0) hedefe, hedefin TDO'su pins_in'e. TCK
-    kenarlari (clock sayisi, seviye) edges'e."""
+    """Every clock: the uo pins (0 if not driven) to the target, the target's TDO to pins_in. The
+    TCK edges (clock count, level) to edges."""
     clock, prev = 0, 0
-    sync = [0, 0]                       # project.v'deki 2 FF giris senkronizeri
+    sync = [0, 0]                       # the 2 FF input synchronizer in project.v
     while True:
         await FallingEdge(dut.clk)
         clock += 1
@@ -57,7 +57,7 @@ async def pads(dut, target, edges):
 
 
 async def run(dut, target, seq, div=1):
-    """seq'i calistir; cycle basina TDO bitleri ve TCK kenarlari doner."""
+    """Run seq; returns the TDO bits per cycle and the TCK edges."""
     words = pack_words(seq.cycles)
     await setup(dut, CLK_PS, "ps")
     await load_program(dut, PROG.words)
@@ -75,8 +75,8 @@ async def run(dut, target, seq, div=1):
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_jtag_idcode(dut):
-    """Reset, IDCODE (32 bit DR); TAP modeli setup/hold ve TCK sure ihlali gormez. CLKDIV 1:
-    bir word icinde TCK periyodu 6 clock (6.67 MHz), yuksek 2 clock."""
+    """Reset, IDCODE (32 bit DR); the TAP model sees no setup/hold or TCK width violation. CLKDIV 1:
+    TCK period 6 clocks (6.67 MHz) within a word, high 2 clocks."""
     tap = JtagTap(ID0, t_setup=50, t_hold=100)
     seq = JtagSeq().reset()
     idx = seq.shift_dr(0, 32)
@@ -91,7 +91,7 @@ async def test_jtag_idcode(dut):
 
 @cocotb.test(timeout_time=10, timeout_unit="ms")
 async def test_jtag_user_register_clkdiv8(dut):
-    """CLKDIV 8: USER register'ina yaz ve geri oku."""
+    """CLKDIV 8: write the USER register and read it back."""
     tap = JtagTap(ID0, user_len=8)
     seq = JtagSeq().reset()
     seq.shift_ir(USER, 4)
@@ -106,7 +106,7 @@ async def test_jtag_user_register_clkdiv8(dut):
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_jtag_chain_of_two(dut):
-    """Iki TAP zincirde: iki IDCODE, sonra biri BYPASS, digerinin USER register'i."""
+    """Two TAPs in a chain: two IDCODEs, then one BYPASS, the USER register of the other."""
     t0, t1 = JtagTap(ID0, ir_len=4), JtagTap(ID1, ir_len=5, user_len=8)
     seq = JtagSeq().reset()
     ids = seq.shift_dr(0, 64)

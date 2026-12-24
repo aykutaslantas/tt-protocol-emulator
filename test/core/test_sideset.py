@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-Side-set'li I2C ve SPI master testleri (core seviyesinde, ISA v1 + wrap + side-set).
+I2C and SPI master tests with side-set (core level, ISA v1 + wrap + side-set).
 
-Programlar: tools/programs/i2c_master_v2.haay ve spi_master_v2.haay (assembler ile
-derlenir, EXECCTRL'in side-set alanlari assembler'dan, side_base burada secilir).
-Karsi taraf: test_i2c.py ve test_spi.py'deki slave modelleri (EEPROM benzeri I2C slave
-+ protokol cozucu, kucuk SPI flash). Hat modelleri burada: ayni kurallar, bir farkla:
+Programs: tools/programs/i2c_master_v2.haay and spi_master_v2.haay (compiled with the
+assembler, the side-set fields of EXECCTRL come from the assembler, side_base is chosen here).
+The other side: the slave models in test_i2c.py and test_spi.py (EEPROM-like I2C slave
++ protocol decoder, small SPI flash). The line models are here: same rules, with one difference:
 
-Cip seviyesi giris gecikmesi: core'un pins_in'i, project.v'deki 2-FF senkronizer'den
-gecer (isa.md 3.7). Buradaki hat modeli pins_in'i 2 clock geciktirir; core'un pin
-cikislari zaten registered. Boylece programlar cipteki zamanlamayla kosar (v2
-programlarinin basligindaki zamanlama notlari bu gecikmeye gore).
+Chip-level input delay: the core's pins_in goes through the 2-FF synchronizer in project.v
+(isa.md 3.7). The line model here delays pins_in by 2 clocks; the core's pin
+outputs are already registered. So the programs run with the timing of the chip (the timing
+notes in the headers of the v2 programs are based on this delay).
 
-Hiz: clkdiv 1, 8 ve 60 ile (test_spi.py gibi) ve bir kez cipin gercek clock'unda
+Speed: with clkdiv 1, 8 and 60 (like test_spi.py) and once at the chip's real clock
 (40 MHz): I2C 100 kHz, SPI CLKDIV 1 = 8 MHz SCK.
 """
 
@@ -37,17 +37,18 @@ from test_spi import SPISlave                                    # noqa: E402
 PROGRAMS = os.path.join(HERE, "..", "..", "tools", "programs")
 I2C_V2 = asm.assemble_file(os.path.join(PROGRAMS, "i2c_master_v2.haay"))
 SPI_V2 = asm.assemble_file(os.path.join(PROGRAMS, "spi_master_v2.haay"))
-SYNC = 2                             # project.v giris senkronizer'i: 2 clock
+SYNC = 2                             # input synchronizer of project.v: 2 clocks
 CLK_PS = 25000                       # 40 MHz
 
 
 def delayed_inputs():
-    """pins_in'i SYNC clock geciktiren hat: her clock bir deger girer, SYNC once girilen cikar."""
+    """A line that delays pins_in by SYNC clocks: one value enters each clock, the one entered
+    SYNC clocks earlier leaves."""
     return deque([0] * SYNC)
 
 
 # ======================================================================
-# I2C v2: SDA = 8 (uio[0]), SCL = 9 (uio[1]); host formati: BYTE verisi [30:22]
+# I2C v2: SDA = 8 (uio[0]), SCL = 9 (uio[1]); host format: BYTE data [30:22]
 # ======================================================================
 SDA, SCL = 8, 9
 
@@ -73,14 +74,14 @@ def i2c_result(word):
 
 
 def i2c_v2_pinctrl():
-    """SDA = out_base = in_base, MSB once, bitler ISR'ye bit 0'dan; SET grubu yok."""
+    """SDA = out_base = in_base, MSB first, bits into ISR from bit 0; no SET group."""
     return pack_pinctrl_v1(out_base=SDA, out_count=1, set_base=0, set_count=0, shiftdir=1,
                            in_base=SDA, in_shiftdir=1)
 
 
 async def i2c_bus(dut, slave, mon, stats):
-    """Open-drain hat modeli: hatti SM (pindirs) ya da slave cekiyorsa 0, yoksa 1.
-    SM, hatti SYNC clock sonra gorur. SCL'nin yuksek kaldigi sureleri kaydeder."""
+    """Open-drain line model: 0 if the SM (pindirs) or the slave pulls the line, otherwise 1.
+    The SM sees the line SYNC clocks later. Records how long SCL stayed high."""
     sync = delayed_inputs()
     prev_scl, run = 1, 0
     while True:
@@ -95,7 +96,7 @@ async def i2c_bus(dut, slave, mon, stats):
         if scl != prev_scl:
             stats["high" if prev_scl else "low"].append(run)
             if (drv >> SDA) & 1 != stats["sda_drv"]:
-                stats["same_edge"] += 1          # master SDA'yi SCL ile ayni clock'ta degistirdi
+                stats["same_edge"] += 1          # the master changed SDA on the same clock as SCL
             run = 0
         run += 1
         prev_scl = scl
@@ -119,7 +120,7 @@ async def run_i2c(dut, words, n_rx, slave, clkdiv=pack_clkdiv(4), release_on_dis
     dut.sm_en.value = 0b0001
     ticks = (clkdiv >> 16) + 1
     rx = await rx_read(dut, 0, n_rx, timeout=2000 * ticks * len(words))
-    for _ in range(100 * ticks):                     # son STOP tamamlansin
+    for _ in range(100 * ticks):                     # let the last STOP complete
         await FallingEdge(dut.clk)
     return [i2c_result(w) for w in rx], mon.log, stats
 
@@ -139,13 +140,13 @@ async def i2c_write_then_read(dut, clkdiv):
     assert log == ["S", (W, 0), (0x10, 0), (0x42, 0), (0x43, 0), "P",
                    "S", (W, 0), (0x10, 0),
                    "S", (R, 0), (0x42, 0), (0x43, 1), "P"], log
-    assert stats["same_edge"] == 0, "SDA, SCL ile ayni clock'ta degisti"
+    assert stats["same_edge"] == 0, "SDA changed on the same clock as SCL"
     return stats
 
 
 @cocotb.test()
 async def test_i2c_v2_clkdiv1(dut):
-    """clkdiv 1: SCL yuksek 7 clock (WAIT hatti 3 clock gec gorur), dusuk 5 clock."""
+    """clkdiv 1: SCL high 7 clocks (WAIT sees the line 3 clocks late), low 5 clocks."""
     await setup(dut)
     stats = await i2c_write_then_read(dut, pack_clkdiv(1))
     assert 7 in stats["high"] and min(stats["low"]) == 5, stats
@@ -153,7 +154,7 @@ async def test_i2c_v2_clkdiv1(dut):
 
 @cocotb.test()
 async def test_i2c_v2_clkdiv8(dut):
-    """clkdiv 8: SCL yuksek 4 tick (32 clock), dusuk 5 tick (40 clock)."""
+    """clkdiv 8: SCL high 4 ticks (32 clocks), low 5 ticks (40 clocks)."""
     await setup(dut)
     stats = await i2c_write_then_read(dut, pack_clkdiv(8))
     assert 32 in stats["high"] and min(stats["high"]) == 32 and min(stats["low"]) == 40, stats
@@ -168,8 +169,8 @@ async def test_i2c_v2_clkdiv60(dut):
 
 @cocotb.test()
 async def test_i2c_v2_clock_stretching(dut):
-    """Slave her byte'tan sonra SCL'yi 200 cycle tutar. 'wait 1 pin SCL side 0' SCL'yi
-    issue aninda birakir ve bekler (isa.md 3.9); veri bozulmaz."""
+    """The slave holds SCL for 200 cycles after every byte. 'wait 1 pin SCL side 0' releases SCL
+    at issue time and waits (isa.md 3.9); the data is not corrupted."""
     await setup(dut)
     slave = I2CSlave(stretch=200)
     words = [i2c_start(), i2c_write_v2(W), i2c_write_v2(0x20), i2c_write_v2(0x5A), i2c_stop(),
@@ -186,9 +187,9 @@ async def test_i2c_v2_clock_stretching(dut):
 
 @cocotb.test()
 async def test_i2c_v2_100khz_release(dut):
-    """Gercek clock (40 MHz), CLKDIV 44 + 114/256: bit periyodu 10 us (100 kHz), SCL dusuk
-    >= 4.7 us, yuksek >= 4.0 us. Sonra bir byte'in ortasinda SM kapatilir:
-    release_on_disable = 1 ile iki hat da birakilir (isa.md 3.6)."""
+    """Real clock (40 MHz), CLKDIV 44 + 114/256: bit period 10 us (100 kHz), SCL low
+    >= 4.7 us, high >= 4.0 us. Then the SM is disabled in the middle of a byte:
+    with release_on_disable = 1 both lines are released (isa.md 3.6)."""
     await setup(dut, CLK_PS, "ps")
     slave = I2CSlave()
     words = [i2c_start(), i2c_write_v2(W), i2c_write_v2(0x30), i2c_write_v2(0x99), i2c_stop()]
@@ -199,7 +200,7 @@ async def test_i2c_v2_100khz_release(dut):
     assert abs(periods[len(periods) // 2] - 10.0) < 0.03, periods
     assert min(stats["low"][1:]) * us >= 4.7 and min(stats["high"][1:]) * us >= 4.0, stats
 
-    # Yeni bir START + byte; SM, SCL'yi cekerken kapatilir
+    # A new START + byte; the SM is disabled while it pulls SCL
     cocotb.start_soon(feeder(dut, {0: [i2c_start(), i2c_write_v2(0x00)]}))
     for _ in range(40000):
         await FallingEdge(dut.clk)
@@ -207,16 +208,16 @@ async def test_i2c_v2_100khz_release(dut):
         if (drv >> SCL) & 1 and (drv >> SDA) & 1 and int(dut.rx_empty.value) & 1:
             break
     else:
-        raise AssertionError("SM SDA ve SCL'yi birlikte cekmedi")
+        raise AssertionError("SM did not pull SDA and SCL together")
     dut.sm_en.value = 0
     for _ in range(3):
         await FallingEdge(dut.clk)
-    assert int(dut.pins_driven.value) & ((1 << SDA) | (1 << SCL)) == 0, "bus birakilmadi"
+    assert int(dut.pins_driven.value) & ((1 << SDA) | (1 << SCL)) == 0, "bus was not released"
 
 
 # ======================================================================
 # SPI v2: MOSI = 0 (uo_out[0]), MISO = 3 (ui_in[3]), SCK = 8, CS = 9 (uio)
-# Host formati spi_master.haay ile ayni; RX: [7:0] (bit 8 fazladan ornek)
+# Host format same as spi_master.haay; RX: [7:0] (bit 8 is an extra sample)
 # ======================================================================
 MOSI, MISO, SCK, CS = 0, 3, 8, 9
 SPI_PINS = (1 << MOSI) | (1 << SCK) | (1 << CS)
@@ -236,7 +237,7 @@ def spi_v2_pinctrl():
 
 
 async def spi_bus(dut, slave, stats):
-    """test_spi.py'deki mode 0 denetcisi; MISO, SM'e SYNC clock gecikmeyle ulasir."""
+    """The mode 0 checker from test_spi.py; MISO reaches the SM with a delay of SYNC clocks."""
     sync = delayed_inputs()
     prev = (1, 0, 0)
     t_rise = None
@@ -250,14 +251,14 @@ async def spi_bus(dut, slave, stats):
         cs, sck, mosi = line(CS, 1), line(SCK, 0), line(MOSI, 0)
         pcs, psck, pmosi = prev
         if sck and not psck and not cs:
-            assert mosi == pmosi, "mode 0 ihlali: MOSI, SCK yukselirken degisti"
+            assert mosi == pmosi, "mode 0 violation: MOSI changed while SCK rose"
             stats["edges"] += 1
             now = get_sim_time("ps")
             if t_rise is not None:
                 stats["periods"].append(now - t_rise)
             t_rise = now
         if cs != pcs:
-            assert not sck, "mode 0 ihlali: CS kenarinda SCK 1"
+            assert not sck, "mode 0 violation: SCK 1 on a CS edge"
             t_rise = None
         prev = (cs, sck, mosi)
         sync.append(slave.miso << MISO)
@@ -276,14 +277,14 @@ async def run_spi(dut, data_words, n_rx, slave, clkdiv=2):
     cocotb.start_soon(feeder(dut, {0: [spi_init()] + data_words}))
     dut.sm_en.value = 0b0001
     rx = await rx_read(dut, 0, n_rx, timeout=60000 * max(1, clkdiv))
-    for _ in range(100 * max(1, clkdiv)):            # son CS kalksin
+    for _ in range(100 * max(1, clkdiv)):            # release CS at the end
         await FallingEdge(dut.clk)
     return [w & 0xFF for w in rx], stats
 
 
 @cocotb.test()
 async def test_spi_v2_write_then_read(dut):
-    """Flash'a 2 byte yaz (0x02), ayri bir CS penceresinde geri oku (0x03)."""
+    """Write 2 bytes to the flash (0x02), read them back in a separate CS window (0x03)."""
     await setup(dut)
     slave = SPISlave()
     words = spi_xfer([0x02, 0x10, 0xDE, 0xAD]) + spi_xfer([0x03, 0x10, 0x00, 0x00])
@@ -292,18 +293,18 @@ async def test_spi_v2_write_then_read(dut):
     assert bytes(slave.mem[0x10:0x12]) == b"\xde\xad"
     assert rx[6:8] == [0xDE, 0xAD], rx
     assert stats["edges"] == 64
-    assert int(dut.pins_driven.value) & SPI_PINS == SPI_PINS, "MOSI/SCK/CS surulmeli"
+    assert int(dut.pins_driven.value) & SPI_PINS == SPI_PINS, "MOSI/SCK/CS must be driven"
 
 
 @cocotb.test()
 async def test_spi_v2_cs_framing(dut):
-    """last biti CS'yi dogru yerde kaldiriyor mu: 1 + 3 + 1 byte'lik uc pencere."""
+    """Does the last bit release CS at the right place: three windows of 1 + 3 + 1 bytes."""
     await setup(dut)
     slave = SPISlave()
     words = spi_xfer([0xA5]) + spi_xfer([0x01, 0x02, 0x03]) + spi_xfer([0x5A])
     await run_spi(dut, words, 5, slave)
     assert slave.transactions == [[0xA5], [0x01, 0x02, 0x03], [0x5A]], slave.transactions
-    assert (int(dut.pins_out.value) >> CS) & 1 == 1, "is bitince CS pasif (1) olmali"
+    assert (int(dut.pins_out.value) >> CS) & 1 == 1, "CS must be inactive (1) when the job is done"
 
 
 async def spi_read_at_speed(dut, clkdiv):
@@ -318,8 +319,8 @@ async def spi_read_at_speed(dut, clkdiv):
 
 @cocotb.test()
 async def test_spi_v2_read_clkdiv1(dut):
-    """clkdiv 1: bit basina 5 clock. SCK'yi dusuren 'in' MISO'yu 2 clock onceki haliyle
-    okur (senkronizer): biten bit."""
+    """clkdiv 1: 5 clocks per bit. The 'in' that lowers SCK reads MISO as it was 2 clocks
+    earlier (synchronizer): the bit that just ended."""
     await setup(dut)
     await spi_read_at_speed(dut, 1)
 
@@ -338,7 +339,7 @@ async def test_spi_v2_read_clkdiv60(dut):
 
 @cocotb.test()
 async def test_spi_v2_8mhz(dut):
-    """Gercek clock (40 MHz), clkdiv 1: byte icinde SCK periyodu 125 ns (8 MHz)."""
+    """Real clock (40 MHz), clkdiv 1: SCK period 125 ns (8 MHz) within a byte."""
     await setup(dut, CLK_PS, "ps")
     stats = await spi_read_at_speed(dut, 1)
     assert 5 * CLK_PS in stats["periods"] and min(stats["periods"]) == 5 * CLK_PS, \

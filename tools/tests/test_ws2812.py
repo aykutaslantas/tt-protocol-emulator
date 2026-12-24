@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-WS2812 testleri (pytest): python -m pytest tools/tests
+WS2812 tests (pytest): python -m pytest tools/tests
 
-  1. Model (test/common/models/ws2812.py): dogru dalgayi cozer, her zamanlama
-     ihlalini yakalar. Model RTL testlerinde de kullanilacagi icin once kendisi test edilir.
-  2. Program (tools/programs/ws2812.haay) ISS'te, cip seviyesinde (40 MHz, CLKDIV 3):
-     renkler, bit zamanlamasi, LED sinirlari, FIFO bosalinca latch.
+  1. Model (test/common/models/ws2812.py): decodes the correct waveform, catches every timing
+     violation. Since the model will also be used in the RTL tests, it is tested itself first.
+  2. Program (tools/programs/ws2812.haay) on the ISS, at chip level (40 MHz, CLKDIV 3):
+     colors, bit timing, LED boundaries, latch when the FIFO runs empty.
 """
 
 import pathlib
@@ -28,7 +28,7 @@ CLK_NS = 1000 / 40                           # 40 MHz
 # 1. Model
 # ======================================================================
 def wave(chain, bits, t=1000.0, high=(400, 800), low=(850, 450), reset=60_000):
-    """bits'i ideal zamanlamayla hatta surer; sonra reset kadar dusuk. Bitis zamani doner."""
+    """Drives bits onto the line with ideal timing; then low for a reset. Returns the end time."""
     for b in bits:
         chain.edge(t, 1)
         t += high[b]
@@ -50,7 +50,7 @@ def test_model_decodes_pixels():
 
 
 def test_model_chain_keeps_first_n_leds():
-    """Zincirde ilk LED ilk 24 biti alir; n_leds disindaki pikseller zincirden cikar."""
+    """In the chain the first LED takes the first 24 bits; pixels beyond n_leds leave the chain."""
     chain = Ws2812Chain(n_leds=1)
     wave(chain, bits_of(0x0000FF, 0xFF0000))
     assert chain.leds == [0x0000FF]
@@ -70,11 +70,11 @@ def test_model_no_latch_before_reset_time():
 
 
 @pytest.mark.parametrize("high,low,text", [
-    ((600, 800), (850, 450), "neither a 0"),          # 0 biti 600 ns yuksek: iki pencerenin arasi
-    ((400, 1000), (850, 450), "neither a 0"),         # 1 biti cok uzun
-    ((400, 800), (650, 450), "bit 0: low time"),      # 0 biti dusugu cok kisa
-    ((400, 800), (850, 250), "bit 1: low time"),      # 1 biti dusugu cok kisa
-    ((400, 800), (850, 650), "bit 1: low time"),      # 1 biti dusugu cok uzun
+    ((600, 800), (850, 450), "neither a 0"),          # 0 bit 600 ns high: between the two windows
+    ((400, 1000), (850, 450), "neither a 0"),         # 1 bit too long
+    ((400, 800), (650, 450), "bit 0: low time"),      # 0 bit low too short
+    ((400, 800), (850, 250), "bit 1: low time"),      # 1 bit low too short
+    ((400, 800), (850, 650), "bit 1: low time"),      # 1 bit low too long
 ])
 def test_model_reports_timing_errors(high, low, text):
     chain = Ws2812Chain()
@@ -83,7 +83,7 @@ def test_model_reports_timing_errors(high, low, text):
 
 
 def test_model_tolerance_edges_accepted():
-    """Pencerelerin kenarlari (nominal +- 150 ns) hala gecerli."""
+    """The edges of the windows (nominal +- 150 ns) are still valid."""
     chain = Ws2812Chain()
     wave(chain, [0, 1] * 12, high=(550, 650), low=(700, 600))
     assert chain.errors == []
@@ -97,16 +97,16 @@ def test_model_incomplete_pixel():
 
 
 # ======================================================================
-# 2. Program, ISS uzerinde
+# 2. Program, on the ISS
 # ======================================================================
 PROG = asm.assemble_file(ROOT / "tools" / "programs" / "ws2812.haay")
 DATA_PIN = 5
 
 
 def run_program(pixels, gap_after=None, gap_clocks=8000, clkdiv=3, cycles=None):
-    """Programi ISS'te kosturur, DATA_PIN'i modele verir. gap_after: bu kadar piksel
-    FIFO'ya yazildiktan sonra host gap_clocks boyunca yazmaz (FIFO'daki pikseller
-    gonderilir, sonra hat dusuk kalir), sonra devam eder."""
+    """Runs the program on the ISS, gives DATA_PIN to the model. gap_after: after this many pixels
+    are written to the FIFO the host does not write for gap_clocks (the pixels in the FIFO
+    are sent, then the line stays low), then continues."""
     sm = Sm()
     sm.imem_write(0, PROG.words)
     sm.set_clkdiv(clkdiv << 16)
@@ -144,8 +144,8 @@ def test_program_colours():
 
 
 def test_program_exact_bit_timing():
-    """ws2812.haay: 0 biti 15 clock (375 ns) yuksek, 1 biti 30 (750 ns); her bit 45 clock
-    (1.125 us), LED sinirlarinda da."""
+    """ws2812.haay: 0 bit 15 clocks (375 ns) high, 1 bit 30 (750 ns); every bit 45 clocks
+    (1.125 us), at the LED boundaries too."""
     _, line = run_program([0xA5F00F, 0x5A0FF0, 0x00FF00])
     rises = [i for i in range(1, len(line)) if line[i] and not line[i - 1]]
     falls = [i for i in range(1, len(line)) if line[i - 1] and not line[i]]
@@ -155,28 +155,28 @@ def test_program_exact_bit_timing():
 
 
 def test_program_latch_when_fifo_runs_empty():
-    """Host 200 us beklerse: FIFO'daki 2 LED gider (54 us), hat > 50 us dusuk kalir,
-    LED'ler ilk grubu latch eder, sonra ikinci grup gelir."""
+    """If the host waits 200 us: the 2 LEDs in the FIFO go (54 us), the line stays low > 50 us,
+    the LEDs latch the first group, then the second group comes."""
     chain, _ = run_program([0x111111, 0x222222, 0x333333, 0x444444], gap_after=2)
     assert chain.errors == []
     assert chain.frames == [[0x111111, 0x222222], [0x333333, 0x444444]]
 
 
 def test_host_underrun_is_detected():
-    """Host 90 us beklerse hat sadece ~37 us dusuk kalir: reset degil, bit de degil.
-    Gercek LED'lerde bozuk goruntu; model bunu zamanlama hatasi olarak raporlar."""
+    """If the host waits 90 us the line stays low only ~37 us: not a reset, not a bit.
+    Garbled image on real LEDs; the model reports this as a timing error."""
     chain, _ = run_program([0x111111, 0x222222, 0x333333], gap_after=2, gap_clocks=3600)
     assert len(chain.errors) == 1 and "low time" in chain.errors[0][1]
 
 
 def test_program_idle_line_low():
-    """ws2812.haay: veri yokken hat dusuk; hic bit gonderilmez."""
+    """ws2812.haay: no bits are sent while there is no data; the line is low."""
     chain, line = run_program([], cycles=3000)
     assert not any(line) and chain.frames == [] and chain.errors == []
 
 
 @pytest.mark.parametrize("clkdiv", [2, 4])
 def test_wrong_clkdiv_is_detected(clkdiv):
-    """Model, yanlis CLKDIV ile uretilen dalgayi zamanlama hatasi olarak raporlar."""
+    """The model reports a waveform produced with a wrong CLKDIV as a timing error."""
     chain, _ = run_program([0xA5F00F], clkdiv=clkdiv)
     assert chain.errors

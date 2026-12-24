@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-1-Wire testleri (core seviyesinde, ISA v1).
+1-Wire tests (core level, ISA v1).
 
-Program: tools/programs/onewire.haay (assembler ile derlenir). Karsi taraf: 1-Wire target
-modeli test/common/models/onewire.py (ayni model ISS testlerinde de kullaniliyor).
-Hat open-drain: master (SM) pindirs ile, target modeli kendi cekmesiyle hatti 0'a ceker;
-ikisi de birakinca pull-up 1 yapar. Clock 40 MHz, CLKDIV 40 -> 1 tick = 1 us.
-En kotu durum testleri pins_in'i 2 clock geciktirir (project.v'deki senkronizer,
-isa.md 3.7): ornekleme payi cipteki gibi olculur.
+Program: tools/programs/onewire.haay (compiled with the assembler). The other side: the 1-Wire
+target model test/common/models/onewire.py (the same model is also used in the ISS tests).
+The line is open-drain: the master (SM) pulls it to 0 with pindirs, the target model with its own
+pull; when both release, the pull-up makes it 1. Clock 40 MHz, CLKDIV 40 -> 1 tick = 1 us.
+The worst-case tests delay pins_in by 2 clocks (the synchronizer in project.v,
+isa.md 3.7): the sampling margin is measured as on the chip.
 """
 
 import os
@@ -28,15 +28,15 @@ from protoemu import pack_clkdiv, pack_pinctrl_v1             # noqa: E402
 from test_core import NSM, configure, feeder, load_program, rx_read, setup  # noqa: E402
 
 PROG = asm.assemble_file(os.path.join(HERE, "..", "..", "tools", "programs", "onewire.haay"))
-CLK_PS = 25000                       # 40 MHz (system testleriyle ayni)
+CLK_PS = 25000                       # 40 MHz (same as the system tests)
 DQ = 10                                   # uio[2]
 ROM = OneWireTarget.make_rom(0x2D, 0x0123456789AB)
-CMD_TIMEOUT = 40 * 1500                   # en uzun komut (reset) ~1 ms
+CMD_TIMEOUT = 40 * 1500                   # longest command (reset) ~1 ms
 
 
 async def bus(dut, dev, sync=0):
-    """Her clock: hat = SM ya da target ceker mi; SM'in girisine hattin seviyesi gider
-    (sync clock gecikmeyle)."""
+    """Every clock: does the SM or the target pull the line; the line level goes to the SM's input
+    (with a sync clock delay)."""
     pull = False
     delay = deque([1 << DQ] * sync)
     while True:
@@ -51,13 +51,13 @@ async def bus(dut, dev, sync=0):
 
 
 async def start(dut, dev, sync=0):
-    await setup(dut, CLK_PS, "ps")      # cipin gercek clock'u: 1-Wire zamanlamasi mutlak (us)
+    await setup(dut, CLK_PS, "ps")      # the chip's real clock: 1-Wire timing is absolute (us)
     await load_program(dut, PROG.words)
     pinctrl = pack_pinctrl_v1(out_base=DQ, out_count=1, set_base=DQ, set_count=1, in_base=DQ)
     await configure(dut, [pack_clkdiv(40)] * NSM, [pinctrl] + [0] * (NSM - 1))
     cocotb.start_soon(bus(dut, dev, sync))
-    await ClockCycles(dut.clk, 4)          # SM'in giris hatti dolsun
-    await FallingEdge(dut.clk)             # test_core yardimcilari girisleri falling edge'de surer
+    await ClockCycles(dut.clk, 4)          # let the SM's input line fill
+    await FallingEdge(dut.clk)             # test_core helpers drive inputs on the falling edge
     dut.sm_en.value = 1
 
 
@@ -86,7 +86,7 @@ async def read(dut, n):
 
 @cocotb.test(timeout_time=50, timeout_unit="ms")
 async def test_onewire_read_rom(dut):
-    """Reset + presence, READ ROM: 8 byte, CRC8 dogru; target zamanlama hatasi gormedi."""
+    """Reset + presence, READ ROM: 8 bytes, CRC8 correct; the target saw no timing error."""
     dev = OneWireTarget(ROM)
     await start(dut, dev)
     assert await reset(dut)
@@ -98,7 +98,7 @@ async def test_onewire_read_rom(dut):
 
 @cocotb.test(timeout_time=50, timeout_unit="ms")
 async def test_onewire_scratchpad(dut):
-    """SKIP ROM + WRITE SCRATCHPAD, sonra READ SCRATCHPAD: veri ve CRC8 dogru."""
+    """SKIP ROM + WRITE SCRATCHPAD, then READ SCRATCHPAD: data and CRC8 correct."""
     dev = OneWireTarget(ROM)
     await start(dut, dev)
     assert await reset(dut)
@@ -112,14 +112,14 @@ async def test_onewire_scratchpad(dut):
 
 @cocotb.test(timeout_time=50, timeout_unit="ms")
 async def test_onewire_no_device(dut):
-    """Hatta cihaz yok: presence yok."""
+    """No device on the line: no presence."""
     await start(dut, None)
     assert not await reset(dut)
 
 
 @cocotb.test(timeout_time=50, timeout_unit="ms")
 async def test_onewire_worst_case_device(dut):
-    """0 bitlerini sadece 15 us tutan cihaz, cip seviyesi giris gecikmesiyle: READ ROM dogru."""
+    """A device that holds 0 bits only 15 us, with the chip-level input delay: READ ROM correct."""
     dev = OneWireTarget(ROM, read0_low=READ0_LOW_MIN)
     await start(dut, dev, sync=2)
     assert await reset(dut)
@@ -130,7 +130,7 @@ async def test_onewire_worst_case_device(dut):
 
 async def read_with_hold(dut, hold_ns):
     dev = OneWireTarget(ROM)
-    dev.read0_low = hold_ns              # 15 us alti: sadece payi olcmek icin
+    dev.read0_low = hold_ns              # below 15 us: only to measure the margin
     await start(dut, dev, sync=2)
     await reset(dut)
     await write(dut, [0x33])
@@ -139,13 +139,14 @@ async def read_with_hold(dut, hold_ns):
 
 @cocotb.test(timeout_time=50, timeout_unit="ms")
 async def test_onewire_margin_12925ns(dut):
-    """Ornekleme 13 us'de: 12.925 us tutan cihaz okunur (ISS'teki olcumle ayni)."""
+    """Sampling at 13 us: a device that holds 12.925 us is read (same as the measurement in the
+    ISS)."""
     assert await read_with_hold(dut, 12_925) == ROM[:1]
 
 
 @cocotb.test(timeout_time=50, timeout_unit="ms")
 async def test_onewire_margin_12850ns(dut):
-    """12.850 us tutan cihazin 0 bitleri 1 okunur: ornekleme noktasi gercekten 13 us.
-    (Bu tezgahta hat falling edge'de orneklenir; sinir ISS'tekinden en fazla yarim
-    clock farkli olabilir, bu yuzden 2 clock asagisi denenir.)"""
+    """The 0 bits of a device that holds 12.850 us are read as 1: the sampling point is really 13
+    us. (On this bench the line is sampled on the falling edge; the limit can differ by at most half
+    a clock from the ISS one, so 2 clocks below is tried.)"""
     assert await read_with_hold(dut, 12_850) != ROM[:1]

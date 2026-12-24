@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""fifo.v unit testleri."""
+"""fifo.v unit tests."""
 
 import random
 from collections import deque
@@ -24,8 +24,8 @@ async def setup(dut):
 
 
 async def step(dut, push=0, data=0, pop=0, clear=0):
-    """Bir clock cycle. Girisler dusen kenarda surulur, yukselen kenarda
-    uygulanir; fonksiyon bir sonraki dusen kenarda doner (cikislar oturmus olur)."""
+    """One clock cycle. Inputs are driven on the falling edge, applied on the rising edge;
+    the function returns on the next falling edge (the outputs have settled)."""
     dut.push.value = push
     dut.push_data.value = data
     dut.pop.value = pop
@@ -39,18 +39,19 @@ def flags(dut):
 
 @cocotb.test()
 async def test_order(dut):
-    """Yazilan sirayla okunmali; FWFT: ilk word yazilir yazilmaz cikista."""
+    """Must read in the order written; FWFT: the first word is on the output as soon as it is
+    written."""
     await setup(dut)
     vals = [0x1111_1111, 0x2222_2222, 0x3333_3333]
 
     await step(dut, push=1, data=vals[0])
-    assert int(dut.pop_data.value) == vals[0], "FWFT: ilk word hemen cikista olmali"
+    assert int(dut.pop_data.value) == vals[0], "FWFT: the first word must be on the output immediately"
     for v in vals[1:]:
         await step(dut, push=1, data=v)
 
     for v in vals:
         assert int(dut.empty.value) == 0
-        assert int(dut.pop_data.value) == v, f"{int(dut.pop_data.value):#x} geldi, {v:#x} bekleniyordu"
+        assert int(dut.pop_data.value) == v, f"{int(dut.pop_data.value):#x} got, {v:#x} expected"
         await step(dut, pop=1)
 
     assert int(dut.empty.value) == 1
@@ -58,97 +59,97 @@ async def test_order(dut):
 
 @cocotb.test()
 async def test_full_empty(dut):
-    """empty/full bayraklari her doluluk seviyesinde dogru olmali."""
+    """The empty/full flags must be correct at every fill level."""
     await setup(dut)
-    assert flags(dut)[:2] == (1, 0), "Reset sonrasi bos olmali"
+    assert flags(dut)[:2] == (1, 0), "Must be empty after reset"
 
     for i in range(DEPTH):
         await step(dut, push=1, data=i)
         expected_full = 1 if i == DEPTH - 1 else 0
-        assert flags(dut)[:2] == (0, expected_full), f"{i + 1} word sonrasi bayraklar yanlis"
+        assert flags(dut)[:2] == (0, expected_full), f"{i + 1} words: wrong flags"
 
     for i in range(DEPTH):
         await step(dut, pop=1)
         expected_empty = 1 if i == DEPTH - 1 else 0
-        assert flags(dut)[:2] == (expected_empty, 0), f"{i + 1} pop sonrasi bayraklar yanlis"
+        assert flags(dut)[:2] == (expected_empty, 0), f"{i + 1} pops: wrong flags"
 
 
 @cocotb.test()
 async def test_overflow(dut):
-    """Doluyken yazilan word reddedilmeli, overflow sticky olmali."""
+    """A word written while full must be rejected, overflow must be sticky."""
     await setup(dut)
     for i in range(DEPTH):
         await step(dut, push=1, data=i)
     assert flags(dut) == (0, 1, 0)
 
-    await step(dut, push=1, data=0xDEAD)               # dolu FIFO'ya yazma
-    assert int(dut.overflow.value) == 1, "Overflow bayragi kalkmadi"
+    await step(dut, push=1, data=0xDEAD)               # write to a full FIFO
+    assert int(dut.overflow.value) == 1, "Overflow flag was not set"
     assert int(dut.full.value) == 1
 
-    for i in range(DEPTH):                             # icerik bozulmamali
+    for i in range(DEPTH):                             # contents must not be corrupted
         assert int(dut.pop_data.value) == i
         await step(dut, pop=1)
-    assert int(dut.empty.value) == 1, "Reddedilen word FIFO'ya girmis"
+    assert int(dut.empty.value) == 1, "The rejected word got into the FIFO"
 
-    assert int(dut.overflow.value) == 1, "Overflow sticky olmali"
+    assert int(dut.overflow.value) == 1, "Overflow must be sticky"
     await step(dut, clear=1)
-    assert int(dut.overflow.value) == 0, "clear_overflow bayragi temizlemedi"
+    assert int(dut.overflow.value) == 0, "clear_overflow did not clear the flag"
 
 
 @cocotb.test()
 async def test_push_pop_same_cycle(dut):
-    """Ayni cycle'da push + pop: bos, yari dolu ve dolu durumlarda."""
+    """Push + pop in the same cycle: when empty, half full and full."""
     await setup(dut)
 
-    # Bosken: pop yok sayilir, push gerceklesir
+    # When empty: pop is ignored, push happens
     await step(dut, push=1, data=0xA, pop=1)
     assert int(dut.empty.value) == 0
     assert int(dut.pop_data.value) == 0xA
 
-    # Yari doluyken: ikisi de gerceklesir, doluluk ayni kalir
+    # When half full: both happen, the fill stays the same
     await step(dut, push=1, data=0xB)                  # FIFO: A, B
-    await step(dut, push=1, data=0xC, pop=1)           # A cikar, C girer -> B, C
+    await step(dut, push=1, data=0xC, pop=1)           # A leaves, C enters -> B, C
     assert int(dut.pop_data.value) == 0xB
     await step(dut, pop=1)
     assert int(dut.pop_data.value) == 0xC
     await step(dut, pop=1)
     assert int(dut.empty.value) == 1
 
-    # Doluyken: push reddedilir (overflow), pop gerceklesir
+    # When full: push is rejected (overflow), pop happens
     for i in range(DEPTH):
         await step(dut, push=1, data=i)
     await step(dut, push=1, data=0xEE, pop=1)
     assert int(dut.overflow.value) == 1
-    assert int(dut.full.value) == 0, "Pop olmali, push reddedilmeli -> 3 word"
+    assert int(dut.full.value) == 0, "Pop must happen, push must be rejected -> 3 words"
 
 
 @cocotb.test()
 async def test_random(dut):
-    """Rastgele push/pop, Python deque golden model ile karsilastirma."""
+    """Random push/pop, compared with a Python deque golden model."""
     await setup(dut)
     model = deque()
     model_ovf = False
     hits = {"empty": 0, "full": 0, "overflow": 0, "push_pop": 0}
 
     for block in range(20):
-        p_push = random.uniform(0.2, 0.8)              # her blokta farkli egilim
+        p_push = random.uniform(0.2, 0.8)              # a different tendency in each block
         p_pop = random.uniform(0.2, 0.8)
         for _ in range(100):
-            # 1) Donanim modelle ayni durumda mi?
+            # 1) Is the hardware in the same state as the model?
             empty, full, ovf = flags(dut)
-            assert empty == (len(model) == 0), "empty uyusmuyor"
-            assert full == (len(model) == DEPTH), "full uyusmuyor"
-            assert ovf == int(model_ovf), "overflow uyusmuyor"
+            assert empty == (len(model) == 0), "empty mismatch"
+            assert full == (len(model) == DEPTH), "full mismatch"
+            assert ovf == int(model_ovf), "overflow mismatch"
             if model:
-                assert int(dut.pop_data.value) == model[0], "pop_data uyusmuyor"
+                assert int(dut.pop_data.value) == model[0], "pop_data mismatch"
 
-            # 2) Rastgele girisler
+            # 2) Random inputs
             push = int(random.random() < p_push)
             pop = int(random.random() < p_pop)
             clear = int(random.random() < 0.05)
             data = random.getrandbits(32)
 
-            # 3) Modeli guncelle (donanimla ayni kurallar)
+            # 3) Update the model (same rules as the hardware)
             do_push = push and len(model) < DEPTH
             do_pop = pop and len(model) > 0
             if push and len(model) == DEPTH:
@@ -165,9 +166,9 @@ async def test_random(dut):
             hits["empty"] += len(model) == 0
             hits["full"] += len(model) == DEPTH
 
-            # 4) Ayni girisleri donanima uygula
+            # 4) Apply the same inputs to the hardware
             await step(dut, push=push, data=data, pop=pop, clear=clear)
 
     dut._log.info(f"Coverage: {hits}")
     for name, n in hits.items():
-        assert n > 0, f"Rastgele test '{name}' durumuna hic ulasmadi"
+        assert n > 0, f"Random test never reached '{name}'"

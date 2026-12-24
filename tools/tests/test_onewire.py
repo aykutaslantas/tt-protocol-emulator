@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-1-Wire testleri (pytest): python -m pytest tools/tests
+1-Wire tests (pytest): python -m pytest tools/tests
 
-  1. Model (test/common/models/onewire.py): CRC8, ROM, ve elle uretilen ideal master
-     dalgasina karsi presence, komutlar ve zamanlama ihlalleri.
-  2. Program (tools/programs/onewire.haay) ISS'te, cip seviyesinde (40 MHz, CLKDIV 40):
-     presence, READ ROM, scratchpad yaz/oku (CRC8 ile), cihaz yokken presence yok,
-     master zamanlamasi, en kotu durum cihazi (0 bitini 15 us tutar) ve ornekleme payi.
+  1. Model (test/common/models/onewire.py): CRC8, ROM, and presence, commands and timing
+     violations against a hand-made ideal master waveform.
+  2. Program (tools/programs/onewire.haay) on the ISS, at chip level (40 MHz, CLKDIV 40):
+     presence, READ ROM, scratchpad write/read (with CRC8), no presence when there is no device,
+     master timing, the worst-case device (holds the 0 bit 15 us) and the sampling margin.
 """
 
 import pathlib
@@ -29,8 +29,8 @@ ROM = OneWireTarget.make_rom(0x2D, 0x0123456789AB)
 # 1. Model
 # ======================================================================
 def test_crc8_known_value():
-    """1-Wire CRC8 (CRC-8/MAXIM): standart kontrol degeri "123456789" -> 0xA1; bilinen bir
-    ROM'un 8. byte'i ilk 7'nin CRC'si; CRC'si eklenmis verinin CRC'si 0."""
+    """1-Wire CRC8 (CRC-8/MAXIM): the standard check value "123456789" -> 0xA1; the 8th byte of a
+    known ROM is the CRC of the first 7; the CRC of data with its CRC appended is 0."""
     assert crc8(b"123456789") == 0xA1
     assert crc8(bytes([0x02, 0x1C, 0xB8, 0x01, 0x00, 0x00, 0x00])) == 0xA2
     assert crc8(ROM) == 0
@@ -43,7 +43,7 @@ def test_bad_rom_rejected():
 
 
 class IdealMaster:
-    """Modeli test etmek icin 1 us adimli ideal bir master (programdan bagimsiz)."""
+    """An ideal master with 1 us steps to test the model (independent of the program)."""
 
     def __init__(self, dev, low_1=6, low_0=65, slot=69, reset_low=500):
         self.dev, self.t = dev, 0.0
@@ -51,7 +51,8 @@ class IdealMaster:
         self.pull = False
 
     def _run(self, us, master_low):
-        """Her us: hat = master ya da cihaz (bir onceki adimdaki karari) ceker mi."""
+        """Every us: does the master or the device (the decision of the previous step) pull the
+        line."""
         samples = []
         for _ in range(us):
             line = 0 if (master_low or self.pull) else 1
@@ -63,7 +64,7 @@ class IdealMaster:
     def reset(self):
         self._run(self.reset_low, True)
         s = self._run(480, False)
-        return not all(s[60:80])                     # 70 us civari dusuk: presence
+        return not all(s[60:80])                     # around 70 us low: presence
 
     def touch(self, byte):
         out = 0
@@ -97,8 +98,8 @@ def test_model_scratchpad_roundtrip():
 
 
 @pytest.mark.parametrize("kw,text", [
-    (dict(low_1=20), "neither a 1"),           # 1 biti 20 us: 15 us sinirinin ustu
-    (dict(low_0=40), "neither a 1"),           # 0 biti 40 us: 60 us sinirinin alti
+    (dict(low_1=20), "neither a 1"),           # 1 bit 20 us: above the 15 us limit
+    (dict(low_0=40), "neither a 1"),           # 0 bit 40 us: below the 60 us limit
     (dict(slot=55, low_0=50), "slot too short"),
 ])
 def test_model_reports_master_timing_errors(kw, text):
@@ -116,18 +117,18 @@ def test_model_short_reset_no_presence():
 
 
 # ======================================================================
-# 2. Program, ISS uzerinde
+# 2. Program, on the ISS
 # ======================================================================
 DQ = 10
-MHZ = 40                                     # cip clock'u: CLKDIV 40 -> 1 tick = 1 us
+MHZ = 40                                     # chip clock: CLKDIV 40 -> 1 tick = 1 us
 
 
 class Bus:
-    """Cihazi Board'a baglar: her clock hattin seviyesini verir, cekmesini uygular."""
+    """Attaches the device to the Board: gives the line level every clock, applies its pull."""
 
     def __init__(self, dev):
         self.dev = dev
-        self.low_runs = []           # master'in ve cihazin ortak dusuk sureleri (clock)
+        self.low_runs = []           # low times shared by the master and the device (clocks)
         self._run = 0
 
     def clock(self, board):
@@ -139,7 +140,7 @@ class Bus:
 
 
 class Host:
-    """Her komut icin bir word gonderir, cevabini bekler (program push block yapar)."""
+    """Sends one word per command, waits for its reply (the program does push block)."""
 
     def __init__(self, board):
         self.b = board
@@ -152,7 +153,7 @@ class Host:
             if w is not None:
                 self.b.step()
                 return w
-        raise AssertionError("cevap yok")
+        raise AssertionError("no response")
 
     def reset(self):
         return (self._cmd(1) >> 31) == 0              # 0 = presence
@@ -204,7 +205,7 @@ def test_program_no_device_no_presence():
 
 
 def test_program_write_echoes_line():
-    """Yazma slotlarinda ornekleme hattin kendisini okur: yazilan byte geri gelir."""
+    """In write slots the sampling reads the line itself: the written byte comes back."""
     dev = OneWireTarget(ROM)
     host, _ = run(dev)
     host.reset()
@@ -212,8 +213,9 @@ def test_program_write_echoes_line():
 
 
 def test_program_slot_timing():
-    """onewire.haay: 1 biti 6 us, 0 biti 65 us dusuk; slot 69 us; reset dusugu 498 us.
-    Hepsi standardin sinirlarina pay birakir (tam 60 us'lik bir 0 biti, clock'taki en kucuk sapmada ihlal olur)."""
+    """onewire.haay: 1 bit 6 us, 0 bit 65 us low; slot 69 us; reset low 498 us. All leave a margin
+    to the limits of the standard (an exactly 60 us 0 bit would be violated by the smallest drift in
+    the clock)."""
     host, b = run(None)
     rec = []
     b.devices.append(type("R", (), {"clock": lambda self, bd: rec.append(bd.line(DQ))})())
@@ -229,14 +231,16 @@ def test_program_slot_timing():
 
 
 def test_model_read0_low_option():
-    """Model: read0_low 15 us'den kisa olamaz (standart: cihaz 0'i en az 15 us tutar)."""
+    """Model: read0_low cannot be shorter than 15 us (standard: the device holds 0 at least 15
+    us)."""
     with pytest.raises(ValueError):
         OneWireTarget(ROM, read0_low=READ0_LOW_MIN - 1)
     assert OneWireTarget(ROM, read0_low=READ0_LOW_MIN).read0_low == 15 * US
 
 
 def test_program_worst_case_device():
-    """0 bitini sadece 15 us tutan cihaz: READ ROM ve scratchpad (CRC8) dogru okunur."""
+    """A device that holds the 0 bit only 15 us: READ ROM and scratchpad (CRC8) are read
+    correctly."""
     dev = OneWireTarget(ROM, read0_low=READ0_LOW_MIN)
     host, _ = run(dev)
     assert host.reset()
@@ -252,9 +256,10 @@ def test_program_worst_case_device():
 
 
 def reads_rom_byte(hold_ns):
-    """Cihaz 0 bitlerini hold_ns tutarken program ROM'un ilk byte'ini (0x2D) dogru okur mu."""
+    """Does the program read the first byte of the ROM (0x2D) correctly while the device holds 0
+    bits hold_ns."""
     dev = OneWireTarget(ROM)
-    dev.read0_low = hold_ns              # 15 us alti: sadece payi olcmek icin
+    dev.read0_low = hold_ns              # below 15 us: only to measure the margin
     host, _ = run(dev)
     host.reset()
     host.write([0x33])
@@ -262,7 +267,8 @@ def reads_rom_byte(hold_ns):
 
 
 def test_program_sampling_margin():
-    """onewire.haay hatti 13 us'de orneklemeli: pin gecikmeleriyle (cikis 1, giris 2
-    clock) okunabilen en kisa tutma 12.925 us. En kotu durum cihazina (15 us) pay 2 us."""
+    """onewire.haay must sample the line at 13 us: with the pin delays (output 1, input 2 clocks)
+    the shortest hold that can be read is 12.925 us. Margin to the worst-case device (15 us) 2
+    us."""
     assert reads_rom_byte(12_925)
     assert not reads_rom_byte(12_900)

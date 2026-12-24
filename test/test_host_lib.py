@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-Host kutuphanesi (host/protoemu_host.py), tam sistem: kartta kosacak kodun aynisi cipin
-pinleri uzerinden. Transport, test/common/host.py'deki bit-bang SPI master'dir (ui_in,
-uo_out); gate-level simulasyonda (gl_test) da ayni testler kosar.
+Host library (host/protoemu_host.py), full system: the same code that will run on the board,
+over the chip pins. The transport is the bit-bang SPI master in test/common/host.py (ui_in,
+uo_out); the same tests also run in gate-level simulation (gl_test).
 
-Kutuphane senkron (MicroPython'da oldugu gibi): xfer() frame bitene kadar bekler. cocotb
-icinde bunun icin bridge/resume kullanilir: kutuphane kodu ayri bir thread'de calisir,
-her xfer() simulasyonda bir SPI frame'i surer ve bitince doner.
+The library is synchronous (as on MicroPython): xfer() waits until the frame is done. Inside
+cocotb, bridge/resume is used for this: the library code runs in a separate thread,
+each xfer() drives one SPI frame in the simulation and returns when it is done.
 """
 
 import os
@@ -32,7 +32,7 @@ from i2c_timing import I2cTiming                                        # noqa: 
 from models.i2c_eeprom import I2CMonitor, I2CSlave                      # noqa: E402
 from models.spi_flash import SPISlave                                   # noqa: E402
 from protoemu import spi_init, spi_pinctrl, spi_xfer, uart_receive      # noqa: E402
-# Kartin pinleri (pull-up'lar, cihazlar): system testlerinin pad modelleri
+# The board's pins (pull-ups, devices): the pad models of the system tests
 from test import I2C_SDA, SPI_MISO, SPI_MOSI, SPI_SCK, i2c_pads, spi_pads  # noqa: E402
 
 CLK_HZ = 40_000_000
@@ -40,7 +40,7 @@ PROGRAMS = os.path.join(HERE, "..", "tools", "programs")
 
 
 def module(name, base=0):
-    """asm.py -f module ciktisi, kartta import edilmis gibi."""
+    """asm.py -f module output, as if imported on the board."""
     prog = asm.assemble_file(os.path.join(PROGRAMS, name + ".haay"), base=base)
     mod = types.ModuleType(name)
     exec(prog.to_module(name), mod.__dict__)
@@ -48,7 +48,7 @@ def module(name, base=0):
 
 
 class CocotbTransport:
-    """xfer(bytes) -> bytes: bir CS_n-low frame'i, ProtoEmuHost'un bit-bang SPI'i ile."""
+    """xfer(bytes) -> bytes: one CS_n-low frame, with ProtoEmuHost's bit-bang SPI."""
 
     def __init__(self, host):
         self._xfer = resume(host.xfer)
@@ -60,7 +60,7 @@ class CocotbTransport:
 
 
 async def start(dut):
-    """Clock -> reset -> birak (test.py'deki start ile ayni)."""
+    """Clock -> reset -> release (same as the start in test.py)."""
     cocotb.start_soon(Clock(dut.clk, 25000, unit="ps").start())
     host = ProtoEmuHost(dut)
     dut.ena.value = 1
@@ -73,10 +73,10 @@ async def start(dut):
 
 
 class SimPin:
-    """machine.Pin gibi value(): cipin bir pad'i. Her erisim simulasyonda PIN_NS surer
-    (MicroPython'da oldugu gibi okuma, surulen kenardan sonraki bir ana denk gelir)."""
+    """value() like machine.Pin: a pad of the chip. Every access takes PIN_NS in the simulation
+    (as on MicroPython, a read falls at a moment after the driven edge)."""
 
-    PIN_NS = 150                    # 6 clock: cipin MISO gecikmesinden (4 clock) uzun
+    PIN_NS = 150                    # 6 clocks: longer than the chip's MISO delay (4 clocks)
 
     def __init__(self, dut, signal, bit):
         self.dut, self.signal, self.bit = dut, signal, bit
@@ -88,19 +88,19 @@ class SimPin:
         if v is None:
             return (int(port.value) >> self.bit) & 1
         port.value = (int(port.value) & ~(1 << self.bit)) | (v << self.bit)
-        await Timer(1, unit="ps")           # yazma bir sonraki erisimden once islensin
+        await Timer(1, unit="ps")           # let the write be processed before the next access
 
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_lib_bitbang_transport(dut):
-    """protoemu_spi.BitBangSpi cipin pinlerinde: STATUS, REG_WRITE/REG_READ ve UART
-    loopback (IMEM_WRITE, TX_BYTES, RX_READ). Okumalar MISO'nun ornekleme anina bagli."""
+    """protoemu_spi.BitBangSpi on the chip pins: STATUS, REG_WRITE/REG_READ and UART
+    loopback (IMEM_WRITE, TX_BYTES, RX_READ). Reads depend on the MISO sampling moment."""
     await start(dut)
     rx_mod = module("uart_rx_wrap")
     tx_mod = module("uart_tx", base=len(rx_mod.WORDS))
     pin = 8                                                  # uio[0]
 
-    async def wire_uio0():                                   # test_lib_uart_loopback'teki kablo
+    async def wire_uio0():                                   # the wire in test_lib_uart_loopback
         while True:
             oe = int(dut.uio_oe.value) & 1
             dut.uio_in.value = (int(dut.uio_out.value) & 1) if oe else 1
@@ -136,8 +136,8 @@ async def test_lib_bitbang_transport(dut):
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_lib_uart_tx(dut):
-    """docs/host.md'deki ornek, kutuphaneyle: UART TX 115200 baud uo_out[0]'da. Mesaj TX
-    FIFO'dan (4 word) uzun: send() FIFO'yu tasirmadan besler, STATUS'ta overflow yok."""
+    """The example in docs/host.md, with the library: UART TX 115200 baud on uo_out[0]. The
+    message is longer than the TX FIFO (4 words): send() feeds it without overflow in STATUS."""
     emu = await start(dut)
     uart_tx = module("uart_tx")
     msg = b"Hello, TT host!"
@@ -154,7 +154,7 @@ async def test_lib_uart_tx(dut):
         return emu.status()
 
     async def receiver():
-        while not int(dut.uo_out.value) & 1:        # program hatti 1'e cekene kadar
+        while not int(dut.uo_out.value) & 1:        # until the program pulls the line to 1
             await FallingEdge(dut.clk)
         return await uart_receive(dut.clk, lambda: int(dut.uo_out.value) & 1,
                                   round(CLK_HZ / 115200), len(msg))
@@ -169,14 +169,14 @@ async def test_lib_uart_tx(dut):
 
 @cocotb.test(timeout_time=2, timeout_unit="ms")
 async def test_lib_uart_loopback(dut):
-    """UartTx ve UartRx (protoemu_protocols.py): iki program iki adreste (uart_rx_wrap 0'da,
-    uart_tx 10'da), wrap'li RX'in EXECCTRL'i modulden, iki SM ayni anda baslar.
-    SM0 TX -> uio[0] -> SM1 RX; host 4 byte gonderip 4 byte okur, mesaj iki FIFO'dan da
-    uzun. 1.25 Mbaud = 32 clock/bit (gl_test kisa kalsin)."""
+    """UartTx and UartRx (protoemu_protocols.py): two programs at two addresses (uart_rx_wrap at 0,
+    uart_tx at 10), the EXECCTRL of the wrapped RX comes from the module, both SMs start together.
+    SM0 TX -> uio[0] -> SM1 RX; the host sends 4 bytes and reads 4 bytes, the message is longer
+    than both FIFOs. 1.25 Mbaud = 32 clocks/bit (to keep gl_test short)."""
     emu = await start(dut)
 
     async def wire_uio0():
-        # Kartta uio[0]'a takili kablo: surulmuyorsa pull-up ile 1 (UART idle)
+        # The wire on uio[0] on the board: 1 via the pull-up when not driven (UART idle)
         while True:
             oe = int(dut.uio_oe.value) & 1
             dut.uio_in.value = (int(dut.uio_out.value) & 1) if oe else 1
@@ -196,7 +196,7 @@ async def test_lib_uart_loopback(dut):
         rx = pp.UartRx(emu, 1, rx_mod, pin=pin, baud=1_250_000)
         emu.start(0, 1)
         got = b""
-        for i in range(0, len(msg), 4):                      # 4 byte gonder, 4 byte oku
+        for i in range(0, len(msg), 4):                      # send 4 bytes, read 4 bytes
             tx.write(msg[i:i + 4])
             got += rx.read(4)
         return got
@@ -208,7 +208,7 @@ async def test_lib_uart_loopback(dut):
 
 @cocotb.test(timeout_time=1, timeout_unit="ms")
 async def test_lib_configure_refuses_running_sm(dut):
-    """Calisan SM'e configure() hata verir ve register'lar degismez (isa.md 9.5)."""
+    """configure() on a running SM raises an error and the registers do not change (isa.md 9.5)."""
     emu = await start(dut)
 
     @bridge
@@ -231,16 +231,16 @@ async def test_lib_configure_refuses_running_sm(dut):
 
 @cocotb.test(timeout_time=3, timeout_unit="ms")
 async def test_lib_spi_flash_transfer(dut):
-    """SPI master ('push block'), kutuphanenin transfer() fonksiyonuyla: bir CS penceresinde
-    14 byte yaz, ikincisinde 14 byte oku. Pencereler RX FIFO'dan (4 word) uzun: send() ve
-    sonra receive() burada kilitlenirdi; transfer() her STATUS'tan sonra once RX'i okur.
-    Pinler test.py'deki SPI sistem testleriyle ayni: MOSI uo_out[0], SCK uio[0], CS uio[1],
+    """SPI master ('push block'), with the library's transfer(): write 14 bytes in one CS window,
+    read 14 bytes in the second. The windows are longer than the RX FIFO (4 words): send() and then
+    receive() would deadlock here; transfer() reads RX first after each STATUS.
+    Pins same as the SPI system tests in test.py: MOSI uo_out[0], SCK uio[0], CS uio[1],
     MISO uio[2]."""
     emu = await start(dut)
     slave = SPISlave()
 
     async def pads():
-        # CS pull-up (surulmezken 1), SCK surulmezken 0
+        # CS pull-up (1 when not driven), SCK 0 when not driven
         while True:
             oe, uo = int(dut.uio_oe.value), int(dut.uio_out.value)
             cs = (uo >> 1) & 1 if (oe >> 1) & 1 else 1
@@ -262,21 +262,21 @@ async def test_lib_spi_flash_transfer(dut):
         emu.load(spi)
         emu.configure(0, ph.clkdiv(2), spi_pinctrl(0, 8, 10))
         emu.start(0)
-        rx = emu.transfer(0, words, len(words) - 1)       # init word'u cevap uretmez
+        rx = emu.transfer(0, words, len(words) - 1)       # the init word produces no response
         return rx, emu.status()
 
     rx, status = await run()
-    await ClockCycles(dut.clk, 200)                        # son CS kalksin
+    await ClockCycles(dut.clk, 200)                        # release CS at the end
     got = [w & 0xFF for w in rx[-len(data):]]
-    dut._log.info(f"okunan: {bytes(got).hex()}")
+    dut._log.info(f"read: {bytes(got).hex()}")
     assert slave.transactions == [write, read], slave.transactions
     assert list(slave.mem[0x40:0x40 + len(data)]) == data
     assert got == data
     assert not ph.rx_overflow(status, 0) and not ph.tx_overflow(status, 0)
 @cocotb.test(timeout_time=2, timeout_unit="ms")
 async def test_lib_spi_flash(dut):
-    """SpiMaster, spi_master_v2.haay (side-set), CLKDIV 1 = 8 MHz SCK: flash'a iki byte yaz,
-    ayri bir CS penceresinde geri oku. Flash modeli uio pinlerinde, mode 0 denetimiyle."""
+    """SpiMaster, spi_master_v2.haay (side-set), CLKDIV 1 = 8 MHz SCK: write two bytes to the
+    flash, read back in a separate CS window. The flash model is on the uio pins (mode 0 check)."""
     emu = await start(dut)
     slave, stats = SPISlave(), {"edges": 0}
     cocotb.start_soon(spi_pads(dut, slave, stats))
@@ -291,7 +291,7 @@ async def test_lib_spi_flash(dut):
         return spi.transfer(b"\x03\x10\x00\x00")
 
     rx = await run()
-    await ClockCycles(dut.clk, 100)                          # son CS kalksin
+    await ClockCycles(dut.clk, 100)                          # release CS at the end
     assert rx[2:] == b"\xde\xad", rx.hex()
     assert slave.transactions == [[0x02, 0x10, 0xDE, 0xAD], [0x03, 0x10, 0x00, 0x00]]
     assert stats["edges"] == 64
@@ -299,8 +299,9 @@ async def test_lib_spi_flash(dut):
 
 @cocotb.test(timeout_time=3, timeout_unit="ms")
 async def test_lib_i2c_eeprom_400khz(dut):
-    """I2cMaster, i2c_master_v2.haay, 400 kHz: probe, yazma, repeated START ile okuma, olmayan
-    adrese yazmada I2cNack. Pad'de Fast-mode zamanlamasi olculur (tools/i2c_timing.py)."""
+    """I2cMaster, i2c_master_v2.haay, 400 kHz: probe, write, read with repeated START, write to
+    a nonexistent address gives I2cNack. Fast-mode timing is measured at the pad
+    (tools/i2c_timing.py)."""
     emu = await start(dut)
     slave, mon, timing = I2CSlave(), I2CMonitor(), I2cTiming(clock_ns=25)
     cocotb.start_soon(i2c_pads(dut, slave, mon, timing))
@@ -322,8 +323,8 @@ async def test_lib_i2c_eeprom_400khz(dut):
         return found, data, nack
 
     found, data, nack = await run()
-    await ClockCycles(dut.clk, 4000)                         # son STOP
-    dut._log.info("Fast-mode zamanlama (pad):\n" + timing.report("fast"))
+    await ClockCycles(dut.clk, 4000)                         # last STOP
+    dut._log.info("Fast-mode timing (pad):\n" + timing.report("fast"))
     assert found == [True, False]
     assert data == b"\x5a\xa5", data.hex()
     assert bytes(slave.mem[0x20:0x22]) == b"\x5a\xa5"

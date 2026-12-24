@@ -1,20 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-SPI master testleri (core seviyesinde, ISA v1, mode 0).
+SPI master tests (core level, ISA v1, mode 0).
 
-Python tarafi:
-  - spi_bus:   pinleri slave'e baglar ve cipin pad davranisini modeller:
-               uo_out pinleri (MOSI) surulmezken 0 verir; uio pinleri (SCK, CS)
-               surulmezken high-Z'dir: CS'de harici pull-up var (1 = pasif),
-               SCK icin 0 varsayiyoruz (mode 0 bos seviyesi).
-               Mode 0 kurallarini her cycle denetler: SCK yukselirken MOSI
-               degismemeli, CS kenarlarinda SCK 0 olmali.
-  - SPISlave:  kucuk bir "SPI flash" (test/common/models/spi_flash.py).
+Python side:
+  - spi_bus:   connects the pins to the slave and models the chip's pad behavior:
+               uo_out pins (MOSI) give 0 when not driven; uio pins (SCK, CS)
+               are high-Z when not driven: CS has an external pull-up (1 = inactive),
+               for SCK we assume 0 (mode 0 idle level).
+               Checks the mode 0 rules every cycle: MOSI must not change
+               while SCK rises, SCK must be 0 on CS edges.
+  - SPISlave:  a small "SPI flash" (test/common/models/spi_flash.py).
 Pinler: MOSI = 0 (uo_out[0]), MISO = 3 (ui_in[3]), SCK = 8 (uio[0]), CS = 9 (uio[1]).
-CS bir uio pininde: reset'ten programin ilk komutuna kadar high-Z + pull-up = pasif.
-(uo_out pininde olsaydi bu surede 0 = aktif olurdu.)
-Hiz: testler clkdiv 1, 2, 8 ve 60 ile kosar. Hizli ayarlarda simulasyondaki
-gecikmeler yanlis kenarda ornekleme hatasini ortebiliyor; yavas ayarlar onu yakalar.
+CS is on a uio pin: from reset to the first command of the program high-Z + pull-up = inactive.
+(On a uo_out pin it would be 0 = active during this time.)
+Speed: the tests run with clkdiv 1, 2, 8 and 60. At fast settings the delays in the
+simulation can hide the error of sampling on the wrong edge; slow settings catch it.
 """
 
 import os
@@ -41,7 +41,7 @@ SPI_PINS = (1 << MOSI) | (1 << SCK) | (1 << CS)
 
 
 # ======================================================================
-# Pin modeli + mode 0 denetcisi
+# Pin model + mode 0 checker
 # ======================================================================
 async def spi_bus(dut, slave, stats, mode=0):
     cpol, cpha = mode >> 1, mode & 1
@@ -53,14 +53,14 @@ async def spi_bus(dut, slave, stats, mode=0):
         def line(p, idle):
             return (out >> p) & 1 if (drv >> p) & 1 else idle
 
-        # surulmezken: CS pull-up (1), SCK bos seviyede (CPOL), MOSI (uo_out) 0
+        # when not driven: CS pull-up (1), SCK at idle level (CPOL), MOSI (uo_out) 0
         cs, sck, mosi = line(CS, 1), line(SCK, cpol), line(MOSI, 0)
         pcs, psck, pmosi = prev
-        if sck != psck and not cs and (psck == cpol) != bool(cpha):   # ornekleme kenari
-            assert mosi == pmosi, f"mode {mode} ihlali: MOSI ornekleme kenarinda degisti"
+        if sck != psck and not cs and (psck == cpol) != bool(cpha):   # sampling edge
+            assert mosi == pmosi, f"mode {mode} violation: MOSI changed on the sampling edge"
             stats["edges"] += 1
         if cs != pcs:
-            assert sck == cpol, f"mode {mode} ihlali: CS kenarinda SCK aktif"
+            assert sck == cpol, f"mode {mode} violation: SCK active on a CS edge"
         prev = (cs, sck, mosi)
 
         dut.pins_in.value = slave.miso << MISO
@@ -69,8 +69,8 @@ async def spi_bus(dut, slave, stats, mode=0):
 
 
 async def run_spi(dut, data_words, n_rx, slave, clkdiv=2, program=SPI_PROG, mode=0):
-    """SPI programini SM0'da kostur. Host her byte icin bir RX word okur:
-    PUSH bloklu oldugu icin okunmazsa SM 4 byte'tan sonra durur."""
+    """Run the SPI program on SM0. The host reads one RX word for each byte:
+    since PUSH blocks, if it is not read the SM stops after 4 bytes."""
     stats = {"edges": 0}
     await load_program(dut, program)
     await configure(dut, clkdivs=[pack_clkdiv(clkdiv)] * NSM,
@@ -79,17 +79,17 @@ async def run_spi(dut, data_words, n_rx, slave, clkdiv=2, program=SPI_PROG, mode
     cocotb.start_soon(feeder(dut, {0: [spi_init()] + data_words}))
     dut.sm_en.value = 0b0001
     rx = await rx_read(dut, 0, n_rx, timeout=60000 * max(1, clkdiv))
-    for _ in range(100 * max(1, clkdiv)):                # son CS kalksin
+    for _ in range(100 * max(1, clkdiv)):                # release CS at the end
         await FallingEdge(dut.clk)
     return [w & 0xFF for w in rx], stats
 
 
 # ======================================================================
-# Testler
+# Tests
 # ======================================================================
 @cocotb.test()
 async def test_spi_write_then_read(dut):
-    """Flash'a 2 byte yaz (0x02), ayri bir CS penceresinde geri oku (0x03)."""
+    """Write 2 bytes to the flash (0x02), read them back in a separate CS window (0x03)."""
     await setup(dut)
     slave = SPISlave()
     words = spi_xfer([0x02, 0x10, 0xDE, 0xAD]) + spi_xfer([0x03, 0x10, 0x00, 0x00])
@@ -99,24 +99,24 @@ async def test_spi_write_then_read(dut):
     assert slave.transactions == [[0x02, 0x10, 0xDE, 0xAD], [0x03, 0x10, 0x00, 0x00]]
     assert bytes(slave.mem[0x10:0x12]) == b"\xde\xad"
     assert rx[6:8] == [0xDE, 0xAD], rx
-    assert stats["edges"] == 64, f"SCK kenari {stats['edges']} != 8 byte x 8"
-    assert int(dut.pins_driven.value) & SPI_PINS == SPI_PINS, "MOSI/SCK/CS surulmeli"
+    assert stats["edges"] == 64, f"SCK edges {stats['edges']} != 8 byte x 8"
+    assert int(dut.pins_driven.value) & SPI_PINS == SPI_PINS, "MOSI/SCK/CS must be driven"
 
 
 @cocotb.test()
 async def test_spi_cs_framing(dut):
-    """last biti CS'yi dogru yerde kaldiriyor mu: 1 + 3 + 1 byte'lik uc pencere."""
+    """Does the last bit release CS at the right place: three windows of 1 + 3 + 1 bytes."""
     await setup(dut)
     slave = SPISlave()
     words = spi_xfer([0xA5]) + spi_xfer([0x01, 0x02, 0x03]) + spi_xfer([0x5A])
     rx, _ = await run_spi(dut, words, 5, slave)
     assert slave.transactions == [[0xA5], [0x01, 0x02, 0x03], [0x5A]], slave.transactions
-    assert (int(dut.pins_out.value) >> CS) & 1 == 1, "is bitince CS pasif (1) olmali"
+    assert (int(dut.pins_out.value) >> CS) & 1 == 1, "CS must be inactive (1) when the job is done"
 
 
 @cocotb.test()
 async def test_spi_max_speed(dut):
-    """clkdiv = 1: bit basina 6 cycle (40 MHz'de 6.67 MHz SCK). Okuma dogru mu?"""
+    """clkdiv = 1: 6 cycles per bit (6.67 MHz SCK at 40 MHz). Is the read correct?"""
     await setup(dut)
     slave = SPISlave()
     slave.mem[0x40:0x44] = bytes([0x12, 0x34, 0x56, 0x78])
@@ -128,7 +128,7 @@ async def test_spi_max_speed(dut):
 
 
 async def read_at_speed(dut, clkdiv):
-    """Flash'tan 4 byte oku; bit hizi clkdiv'e bagli (bit = 6 tick)."""
+    """Read 4 bytes from the flash; the bit rate depends on clkdiv (bit = 6 ticks)."""
     await setup(dut)
     slave = SPISlave()
     slave.mem[0x40:0x44] = bytes([0x12, 0x34, 0x56, 0x78])
@@ -140,23 +140,23 @@ async def read_at_speed(dut, clkdiv):
 
 @cocotb.test()
 async def test_spi_read_clkdiv8(dut):
-    """Yavas hizda okuma: MISO'yu yanlis kenarda ornekleyen bir program burada bozulur."""
+    """Read at slow speed: a program that samples MISO on the wrong edge breaks here."""
     await read_at_speed(dut, 8)
 
 
 @cocotb.test()
 async def test_spi_read_clkdiv60(dut):
-    """Gercekci hiz: 40 MHz'de clkdiv 60 = 111 kHz SCK."""
+    """Realistic speed: clkdiv 60 at 40 MHz = 111 kHz SCK."""
     await read_at_speed(dut, 60)
 
 
 # ======================================================================
-# Mode 1-3 (tools/programs/spi_modeN.haay, assembler ile)
+# Mode 1-3 (tools/programs/spi_modeN.haay, with the assembler)
 # ======================================================================
 async def mode_write_read(dut, mode, clkdiv):
-    """Mode'a gore yazilmis flash'a 2 byte yaz, ayri bir CS penceresinde geri oku.
-    spi_bus mode'un kurallarini her cycle denetler (CS kenarinda SCK bosta, ornekleme
-    kenarinda MOSI sabit)."""
+    """Write 2 bytes to a flash built for the mode, read them back in a separate CS window.
+    spi_bus checks the mode's rules every cycle (SCK idle on CS edges, MOSI stable on the
+    sampling edge)."""
     await setup(dut)
     slave = SPISlave(mode)
     words = spi_xfer([0x02, 0x10, 0xDE, 0xAD]) + spi_xfer([0x03, 0x10, 0x00, 0x00])
@@ -166,13 +166,13 @@ async def mode_write_read(dut, mode, clkdiv):
     assert slave.transactions == [[0x02, 0x10, 0xDE, 0xAD], [0x03, 0x10, 0x00, 0x00]]
     assert bytes(slave.mem[0x10:0x12]) == b"\xde\xad"
     assert rx[6:8] == [0xDE, 0xAD], [hex(b) for b in rx]
-    assert stats["edges"] == 64, f"ornekleme kenari {stats['edges']} != 8 byte x 8"
-    assert (int(dut.pins_out.value) >> SCK) & 1 == mode >> 1, "bosta SCK = CPOL olmali"
+    assert stats["edges"] == 64, f"sampling edges {stats['edges']} != 8 byte x 8"
+    assert (int(dut.pins_out.value) >> SCK) & 1 == mode >> 1, "SCK must be CPOL when idle"
 
 
 @cocotb.test()
 async def test_spi_mode1_max_speed(dut):
-    """Mode 1 (CPOL 0, CPHA 1), clkdiv 1: 7 tick/bit = 5.71 MHz."""
+    """Mode 1 (CPOL 0, CPHA 1), clkdiv 1: 7 ticks/bit = 5.71 MHz."""
     await mode_write_read(dut, 1, 1)
 
 
@@ -183,7 +183,7 @@ async def test_spi_mode1_clkdiv8(dut):
 
 @cocotb.test()
 async def test_spi_mode2_max_speed(dut):
-    """Mode 2 (CPOL 1, CPHA 0), clkdiv 1: 6 tick/bit = 6.67 MHz."""
+    """Mode 2 (CPOL 1, CPHA 0), clkdiv 1: 6 ticks/bit = 6.67 MHz."""
     await mode_write_read(dut, 2, 1)
 
 
@@ -194,7 +194,7 @@ async def test_spi_mode2_clkdiv8(dut):
 
 @cocotb.test()
 async def test_spi_mode3_max_speed(dut):
-    """Mode 3 (CPOL 1, CPHA 1), clkdiv 1: 7 tick/bit = 5.71 MHz."""
+    """Mode 3 (CPOL 1, CPHA 1), clkdiv 1: 7 ticks/bit = 5.71 MHz."""
     await mode_write_read(dut, 3, 1)
 
 

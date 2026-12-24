@@ -1,32 +1,32 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-swd.py - SWD target modeli (Arm Debug Interface, SW-DP) ve host tarafi yardimcilari.
+swd.py - SWD target model (Arm Debug Interface, SW-DP) and host-side helpers.
 
-Model zamanla ilerler: her ornekte SWCLK'yi ve host'un SWDIO'ya surdugu degeri (surmuyorsa
-None) alir, target'in surdugu degeri (ya da None) dondurur.
+The model advances in time: at each sample it takes SWCLK and the value the host drives on
+SWDIO (None if it does not drive), and returns the value the target drives (or None).
 
     target = SwdTarget(dpidr=0x2BA01477)
     drive = target.step(t_ns, swclk, host)
-    target.errors                      # zamanlama ve protokol ihlalleri
+    target.errors                      # timing and protocol violations
 
-Protokol (bitler LSB once, iki taraf da yukselen kenara gore):
-  - Line reset: en az 50 cycle SWDIO = 1, sonra en az 1 cycle 0. Reset'ten sonra ilk
-    islem DPIDR okumasi olmali. require_switch=True ise target once JTAG modundadir:
-    line reset, 16 bit 0xE79E, line reset gorene kadar cevap vermez.
+Protocol (bits LSB first, both sides relative to the rising edge):
+  - Line reset: at least 50 cycles of SWDIO = 1, then at least 1 cycle of 0. After reset the
+    first operation must be a DPIDR read. If require_switch=True the target starts in JTAG
+    mode: it does not respond until it sees line reset, 16 bits 0xE79E, line reset.
   - Request: start(1), APnDP, RnW, A[2], A[3], parity, stop(0), park(1).
-  - Turnaround 1 cycle, ACK 3 bit (OK = 001, WAIT = 010, FAULT = 100).
-  - Okuma: 32 bit veri + parity (target), turnaround. Yazma: turnaround, 32 bit veri +
-    parity (host). WAIT / FAULT'ta veri fazi yok.
-  - AP okumalari gecikmeli (posted): donen deger bir onceki AP okumasinindir, sonuncusu
-    DP RDBUFF'tan okunur.
+  - Turnaround 1 cycle, ACK 3 bits (OK = 001, WAIT = 010, FAULT = 100).
+  - Read: 32 bits data + parity (target), turnaround. Write: turnaround, 32 bits data +
+    parity (host). No data phase on WAIT / FAULT.
+  - AP reads are posted: the returned value is that of the previous AP read, the last one
+    is read from DP RDBUFF.
 
-Zamanlama (ns): host surdugunde SWDIO yukselen kenardan t_setup once ve t_hold sonra sabit
-olmali; SWCLK yuksek ve dusuk sureleri en az t_high / t_low. Target SWDIO'yu yukselen
-kenardan t_v sonra degistirir.
+Timing (ns): when the host drives, SWDIO must be stable t_setup before and t_hold after the
+rising edge; SWCLK high and low times at least t_high / t_low. The target changes SWDIO
+t_v after the rising edge.
 """
 
 ACK_OK, ACK_WAIT, ACK_FAULT = 0b001, 0b010, 0b100
-SWITCH = 0xE79E                 # JTAG -> SWD secme dizisi (LSB once)
+SWITCH = 0xE79E                 # JTAG -> SWD select sequence (LSB first)
 DP_IDCODE, DP_ABORT, DP_CTRL_STAT, DP_SELECT, DP_RDBUFF = 0x0, 0x0, 0x4, 0x8, 0xC
 
 
@@ -40,24 +40,24 @@ class SwdTarget:
         self.dpidr = dpidr
         self.t_v, self.t_setup, self.t_hold = t_v, t_setup, t_hold
         self.t_high, self.t_low = t_high, t_low
-        self.waits = waits              # ilk bu kadar AP erisimine WAIT
-        self.fault = False              # AP erisimlerine FAULT; ABORT yazmak temizler
-        self.ap = {}                    # AP register'lari: adres (0, 4, 8, 12) -> deger
+        self.waits = waits              # WAIT for the first this-many AP accesses
+        self.fault = False              # FAULT on AP accesses; writing ABORT clears it
+        self.ap = {}                    # AP registers: address (0, 4, 8, 12) -> value
         self.ctrl_stat = self.select = self.rdbuff = 0
-        self.log = []                   # ("R"/"W", "DP"/"AP", adres, deger ya da None, ack)
+        self.log = []                   # ("R"/"W", "DP"/"AP", address, value or None, ack)
         self.errors = []
         self.switched = not require_switch
         self.drive = None
-        self._drive_next = None         # (zaman, deger)
+        self._drive_next = None         # (time, value)
         self._clk = 0
         self._host = None
         self._last_change = 0.0
         self._last_rise = self._last_fall = None
         self._ones = 0
-        self._history = 0               # son 16 host biti
-        self._state = "lockout"         # line reset gelene kadar
+        self._history = 0               # last 16 host bits
+        self._state = "lockout"         # until line reset arrives
         self._bits = []
-        self._queue = []                # her yukselen kenarda bir adim
+        self._queue = []                # one step on every rising edge
         self._need_dpidr = False
 
     # ------------------------------------------------------------------
@@ -98,7 +98,7 @@ class SwdTarget:
         bit = 1 if self._host is None else self._host
         if self._host is not None:
             self._history = (self._history >> 1) | (bit << 15)
-        # line reset: her durumdan
+        # line reset: from any state
         self._ones = self._ones + 1 if self._host == 1 else 0
         if self._ones >= 50:
             self._state, self._queue = "reset", []
@@ -115,7 +115,7 @@ class SwdTarget:
             if bit == 0:
                 self._state, self._need_dpidr = "idle", True
         elif self._state == "idle":
-            if self._host == 1:                     # start biti
+            if self._host == 1:                     # start bit
                 self._state, self._bits = "request", [1]
         elif self._state == "request":
             self._bits.append(bit)
@@ -125,7 +125,7 @@ class SwdTarget:
     def _request(self, t):
         _, apndp, rnw, a2, a3, par, stop, park = self._bits
         if stop != 0 or park != 1 or par != (apndp ^ rnw ^ a2 ^ a3):
-            if 0 in self._bits:                     # hepsi 1 ise line reset basliyor
+            if 0 in self._bits:                     # if all are 1, line reset is starting
                 self._error(t, f"bad request {self._bits}")
             self._state = "lockout"
             return
@@ -145,13 +145,13 @@ class SwdTarget:
         q = [lambda t, b, v=(ack >> i) & 1: self._set(t, v) for i in range(3)]
         if ack != ACK_OK:
             self.log.append(("R" if rnw else "W", port, addr, None, ack))
-            q += [self._release, self._done]        # ikinci: turnaround
+            q += [self._release, self._done]        # second: turnaround
         elif rnw:
             value = self._read(apndp, addr)
             self.log.append(("R", port, addr, value, ack))
             bits = [(value >> i) & 1 for i in range(32)] + [parity(value)]
             q += [lambda t, b, v=v: self._set(t, v) for v in bits]
-            q += [self._release, self._done]        # ikinci: turnaround
+            q += [self._release, self._done]        # second: turnaround
         else:
             data = []
             q += [self._release, self._skip]        # turnaround
@@ -196,22 +196,22 @@ class SwdTarget:
 
 
 # ======================================================================
-# Host tarafi: swd.haay komut word'leri ve cevaplarin cozulmesi
+# Host side: swd.haay command words and decoding of the responses
 # ======================================================================
 def drive(value, n):
-    """n cycle boyunca value'nun bitlerini sur (n <= 26)."""
+    """Drive the bits of value for n cycles (n <= 26)."""
     assert 1 <= n <= 26 and value >> n == 0, (value, n)
     return 1 | ((n - 1) << 1) | (value << 6)
 
 
 def release(n):
-    """n cycle boyunca SWDIO birakilir ve okunur (n <= 32)."""
+    """SWDIO is released and read for n cycles (n <= 32)."""
     assert 1 <= n <= 32, n
     return (n - 1) << 1
 
 
 def sample(word, n):
-    """RX word'u -> n cycle'lik ornek degeri (ilk cycle en dusuk bitte)."""
+    """RX word -> sample value of n cycles (first cycle in the lowest bit)."""
     return word >> (32 - n)
 
 
@@ -222,26 +222,26 @@ def request(apndp, rnw, addr):
 
 
 def header(apndp, rnw, addr):
-    """Request, turnaround, ACK: 3 word; ACK ucuncunun cevabinda (sample(w, 3))."""
+    """Request, turnaround, ACK: 3 words; ACK is in the response of the third (sample(w, 3))."""
     return [drive(request(apndp, rnw, addr), 8), release(1), release(3)]
 
 
 def read_data():
-    """OK'ten sonra okuma: 32 bit veri, parity, turnaround. 3 word."""
+    """Read after OK: 32 bits data, parity, turnaround. 3 words."""
     return [release(32), release(1), release(1)]
 
 
 def write_data(value):
-    """OK'ten sonra yazma: turnaround, 32 bit veri + parity, 8 bos cycle. 4 word."""
+    """Write after OK: turnaround, 32 bits data + parity, 8 idle cycles. 4 words."""
     return [release(1), drive(value & 0xFFFF, 16),
             drive((value >> 16) | (parity(value) << 16), 17), drive(0, 8)]
 
 
 def line_reset():
-    """56 cycle 1, 8 cycle 0. 4 word."""
+    """56 cycles of 1, 8 cycles of 0. 4 words."""
     return [drive(0x3FFFFFF, 26), drive(0x3FFFFFF, 26), drive(0xF, 4), drive(0, 8)]
 
 
 def switch_to_swd():
-    """Line reset, JTAG -> SWD secme dizisi, line reset. 9 word."""
+    """Line reset, JTAG -> SWD select sequence, line reset. 9 words."""
     return line_reset() + [drive(SWITCH, 16)] + line_reset()

@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-Assembler testleri (pytest): python -m pytest tools/tests
+Assembler tests (pytest): python -m pytest tools/tests
 
-  1. Kabul: tools/programs/*.haay, protoemu.py'deki elle encode edilmis
-     programlarin birebir aynisini uretir (RTL testlerinde kullanilan kelimeler).
-  2. Dokuman: docs/isa.md'deki encoding ornegi ve UART RX tablosu assembler ile ayni.
-  3. Her instruction bicimi protoemu.py'deki encoder ile ayni kelimeyi verir.
-  4. Round-trip: 65536 kelimenin hepsi icin assemble(disassemble(w)) == w.
-  5. Hatalar: her hata turu dogru satiri ve dogru mesaji verir.
-  6. Ciktilar: listing, hex, Python listesi, IMEM_WRITE frame'i, MicroPython modulu.
-  7. Wrap: .wrap_target / .wrap -> EXECCTRL (docs/isa.md bolum 3.8, 9.6).
-  8. Side-set: .side_set / side -> [11:8] alani ve EXECCTRL (docs/isa.md bolum 3.9, 9.6).
+  1. Acceptance: tools/programs/*.haay produce exactly the same programs as the hand-encoded
+     ones in protoemu.py (the words used in the RTL tests).
+  2. Documentation: the encoding example and the UART RX table in docs/isa.md match the assembler.
+  3. Every instruction form gives the same word as the encoder in protoemu.py.
+  4. Round-trip: assemble(disassemble(w)) == w for all 65536 words.
+  5. Errors: every kind of error gives the right line and the right message.
+  6. Outputs: listing, hex, Python list, IMEM_WRITE frame, MicroPython module.
+  7. Wrap: .wrap_target / .wrap -> EXECCTRL (docs/isa.md section 3.8, 9.6).
+  8. Side-set: .side_set / side -> [11:8] field and EXECCTRL (docs/isa.md section 3.9, 9.6).
 """
 
 import pathlib
@@ -34,7 +34,7 @@ def words(source, **kw):
 
 
 # ======================================================================
-# 1. Kabul: ornek programlar
+# 1. Acceptance: example programs
 # ======================================================================
 @pytest.mark.parametrize("name, expected", [
     ("uart_tx", pe.uart_tx_with_oe(0)[0]),
@@ -56,7 +56,7 @@ def test_uart_tx_entry_and_main_loop():
 
 @pytest.mark.parametrize("base", [0, 1, 20, 64 - len(pe.UART_RX_PROG)])
 def test_relocation(base):
-    """Label'lar base kadar kayar; sonuc protoemu.relocate() ile ayni."""
+    """Labels shift by base; the result is the same as protoemu.relocate()."""
     prog = asm.assemble_file(PROGRAMS / "uart_rx.haay", base=base)
     assert prog.words == pe.relocate(pe.UART_RX_PROG, base)
     assert prog.labels["bitloop"] == base + 3
@@ -72,7 +72,7 @@ def test_uart_tx_relocated_entry():
 
 
 def test_all_programs_fit_together():
-    """Ornek programlarin boyutlari (docs/assembler.md tablosuyla ayni)."""
+    """Sizes of the example programs (same as the table in docs/assembler.md)."""
     sizes = {p.stem: len(asm.assemble_file(p)) for p in sorted(PROGRAMS.glob("*.haay"))}
     assert sizes == {"can_tx": 7, "cec": 20, "i2c_master": 26, "i2c_master_fast": 26, "i2c_master_v2": 19,
                      "onewire": 25, "ps2_host": 23, "i2s_tx": 24, "jtag": 12, "pulse_capture": 9, "spdif_tx": 9, "spi_master": 17, "spi_master_v2": 13,
@@ -82,15 +82,15 @@ def test_all_programs_fit_together():
 
 
 # ======================================================================
-# 2. Dokumanla tutarlilik (docs/isa.md)
+# 2. Consistency with the documentation (docs/isa.md)
 # ======================================================================
 def test_isa_encoding_example():
-    """docs/isa.md bolum 4.3: set x, 7 [10] = 0x7A27."""
+    """docs/isa.md section 4.3: set x, 7 [10] = 0x7A27."""
     assert words("set x, 7 [10]") == [0x7A27]
 
 
 def test_isa_uart_rx_table():
-    """docs/isa.md bolum 10.2: tablodaki assembly kolonu, kod kolonunu uretir."""
+    """docs/isa.md section 10.2: the assembly column in the table produces the code column."""
     text = (ROOT / "docs" / "isa.md").read_text(encoding="utf-8")
     section = text.split("### 10.2", 1)[1].split("### 10.3", 1)[0]
     rows = re.findall(r"^\| *(\d+) *\| *`0x([0-9A-F]{4})` *\| *`([^`]*)`", section, re.M)
@@ -101,7 +101,7 @@ def test_isa_uart_rx_table():
 
 
 # ======================================================================
-# 3. Her instruction bicimi, protoemu.py'deki encoder'a karsi
+# 3. Every instruction form, against the encoder in protoemu.py
 # ======================================================================
 @pytest.mark.parametrize("source, expected", [
     ("jmp 5", pe.JMP(5)),
@@ -113,7 +113,7 @@ def test_isa_uart_rx_table():
     ("in pins, 1", pe.IN_PINS(1)),
     ("in x, 32", pe.IN_X(0)),
     ("in null, 7 [2]", pe.IN_NULL(7, d=2)),
-    ("in cnt, 24", 0x2000 | (0b010 << 5) | 24),     # protoemu.py'de encoder yok
+    ("in cnt, 24", 0x2000 | (0b010 << 5) | 24),     # there is no encoder in protoemu.py
     ("in cnt, 32 [1]", 0x2140),
     ("out pins, 8", pe.OUT_PINS(8)),
     ("out x, 1", pe.OUT_X(1)),
@@ -132,10 +132,10 @@ def test_instruction_forms(source, expected):
 
 
 @pytest.mark.parametrize("source, expected", [
-    ("SET X, 0x1F", pe.SET_X(31)),                 # buyuk harf, hex
+    ("SET X, 0x1F", pe.SET_X(31)),                 # upper case, hex
     ("Jmp X--, 3", pe.JMP(3, pe.COND_XDEC)),
-    ("  set   x ,   7   [ 10 ]  ; yorum", 0x7A27),  # bosluklar ve yorum
-    ("loop: jmp loop", pe.JMP(0)),                 # label ve instruction ayni satirda
+    ("  set   x ,   7   [ 10 ]  ; yorum", 0x7A27),  # spaces and comment
+    ("loop: jmp loop", pe.JMP(0)),                 # label and instruction on the same line
     (".word 0xF000", 0xF000),
 ])
 def test_syntax_variants(source, expected):
@@ -155,7 +155,7 @@ def test_define_and_forward_label():
 
 
 def test_numeric_jump_target_is_absolute():
-    """Sayi olarak yazilan hedef base ile kaymaz, label kayar."""
+    """A target written as a number does not shift with base, a label does."""
     src = "top: jmp top\njmp 0"
     assert words(src, base=10) == [pe.JMP(10), pe.JMP(0)]
 
@@ -165,17 +165,17 @@ def test_defines_from_caller():
 
 
 # ======================================================================
-# 4. Disassembler ve round-trip
+# 4. Disassembler and round-trip
 # ======================================================================
 def test_every_word_round_trips():
-    """Her 16 bitlik kelime: disassemble -> assemble ayni kelimeyi verir."""
+    """Every 16-bit word: disassemble -> assemble gives the same word."""
     bad = [w for w in range(1 << 16) if words(asm.disassemble(w)) != [w]]
-    assert not bad, f"{len(bad)} kelime: ilk {bad[0]:#06x} -> {asm.disassemble(bad[0])}"
+    assert not bad, f"{len(bad)} words: first {bad[0]:#06x} -> {asm.disassemble(bad[0])}"
 
 
 def test_valid_encoding_count():
-    """Gecerli kelime sayisi, docs/isa.md'deki alanlardan hesaplanan sayiya esit:
-    JMP 4*64, WAIT 2*2*16, IN 4*32, OUT/SET 3*32, PULL/PUSH 4; hepsi 16 delay ile."""
+    """The number of valid words equals the number computed from the fields in docs/isa.md:
+    JMP 4*64, WAIT 2*2*16, IN 4*32, OUT/SET 3*32, PULL/PUSH 4; all with 16 delays."""
     expected = 16 * (4 * 64 + 2 * 2 * 16 + 4 * 32 + 3 * 32 * 2 + 4)
     valid = sum(1 for w in range(1 << 16) if not asm.disassemble(w).startswith(".word"))
     assert valid == expected == 10304
@@ -188,19 +188,19 @@ def test_valid_encoding_count():
     (0x2000, "in pins, 32"),
     (0x4080, "push noblock"),
     (0x4040, "pull block"),
-    (0x5000, ".word 0x5000"),       # rezerve opcode
-    (0x1040, ".word 0x1040"),       # WAIT kaynak 1x: rezerve
-    (0x1010, ".word 0x1010"),       # WAIT bit 4 kullanilmiyor
+    (0x5000, ".word 0x5000"),       # reserved opcode
+    (0x1040, ".word 0x1040"),       # WAIT source 1x: reserved
+    (0x1010, ".word 0x1010"),       # WAIT bit 4 is unused
     (0x2040, "in cnt, 32"),
-    (0x2080, ".word 0x2080"),       # IN kaynak 100: rezerve
-    (0x4001, ".word 0x4001"),       # PULL [5:0] kullanilmiyor
+    (0x2080, ".word 0x2080"),       # IN source 100: reserved
+    (0x4001, ".word 0x4001"),       # PULL [5:0] unused
 ])
 def test_disassemble_text(word, text):
     assert asm.disassemble(word) == text
 
 
 # ======================================================================
-# 5. Hatalar: mesaj ve satir numarasi
+# 5. Errors: message and line number
 # ======================================================================
 @pytest.mark.parametrize("source, line, message", [
     ("set x, 1 [16]", 1, "delay must be 0..15, got 16"),
@@ -258,7 +258,7 @@ def test_base_limits():
 
 
 # ======================================================================
-# 6. Ciktilar ve komut satiri
+# 6. Outputs and command line
 # ======================================================================
 def test_outputs():
     prog = asm.assemble("top: set x, 7 [10]\njmp top", base=2)
@@ -275,7 +275,7 @@ def test_module_output_is_importable():
     assert ns["WORDS"] == prog.words
     assert ns["BASE"] == 4
     assert ns["LABELS"] == {"top": 4, "bitloop": 7, "good": 13}
-    assert ns["EXECCTRL"] == 0                      # wrap yok
+    assert ns["EXECCTRL"] == 0                      # no wrap
 
 
 def test_module_and_listing_with_wrap():
@@ -288,7 +288,7 @@ def test_module_and_listing_with_wrap():
 
 
 def test_cli_frame_matches_info_example(capsys):
-    """docs/info.md'deki UART ornegi: IMEM_WRITE frame'i."""
+    """The UART example in docs/info.md: the IMEM_WRITE frame."""
     assert asm.main([str(PROGRAMS / "uart_tx.haay"), "-f", "frame"]) == 0
     assert capsys.readouterr().out == (
         "01 00 70 01 40 40 76 00 70 27 36 01 00 44 77 01 00 01 70 01 70 81 00 00\n")
@@ -311,16 +311,16 @@ def test_cli_disasm_round_trip(tmp_path, capsys):
 
 
 # ======================================================================
-# 7. Wrap (docs/isa.md bolum 3.8, 9.6)
+# 7. Wrap (docs/isa.md section 3.8, 9.6)
 # ======================================================================
 def execctrl(bottom, top):
-    """Beklenen EXECCTRL, protoemu.py'deki elle yazilmis paketleyiciden."""
+    """The expected EXECCTRL, from the hand-written packer in protoemu.py."""
     return pe.pack_execctrl(bottom, top)
 
 
 @pytest.mark.parametrize("base", [0, 5, 64 - 10])
 def test_uart_tx_wrap_matches_hand_encoding(base):
-    """uart_tx_wrap.haay = protoemu.uart_tx_v2_with_oe: kelimeler, giris adresi, EXECCTRL."""
+    """uart_tx_wrap.haay = protoemu.uart_tx_v2_with_oe: words, entry address, EXECCTRL."""
     prog = asm.assemble_file(PROGRAMS / "uart_tx_wrap.haay", base=base)
     expected, start_addr, ctrl = pe.uart_tx_v2_with_oe(base)
     assert prog.words == expected
@@ -338,7 +338,7 @@ def test_uart_rx_wrap_matches_hand_encoding(base):
 
 
 def test_isa_wrap_example():
-    """docs/isa.md bolum 10.5: bolum 10.2'nin 0-9 adresleri + tablodaki EXECCTRL."""
+    """docs/isa.md section 10.5: addresses 0-9 of section 10.2 + the EXECCTRL in the table."""
     text = (ROOT / "docs" / "isa.md").read_text(encoding="utf-8")
     section = text.split("### 10.5", 1)[1].split("\n## ", 1)[0]
     m = re.search(r"`wrap_bottom = (\d+)`, `wrap_top = (\d+)`, `wrap_en = 1`", section)
@@ -356,13 +356,13 @@ def test_no_wrap_is_execctrl_zero():
 
 @pytest.mark.parametrize("source, bottom, top", [
     ("set x, 0\n.wrap_target\nset x, 1\nset x, 2\n.wrap\nset x, 3", 1, 2),
-    ("set x, 0\nset x, 1\n.wrap\nset x, 2", 0, 1),            # .wrap_target yok: ilk instruction
-    ("set x, 0\n.wrap_target\nset x, 1\nset x, 2", 1, 2),     # .wrap yok: son instruction
-    (".wrap_target\nset x, 0\n.wrap", 0, 0),                   # tek instruction'lik dongu
-    ("set x, 0\n.wrap\n.wrap_target\nset x, 1", 1, 0),        # wrap_bottom > wrap_top olabilir
-    ("set x, 0\nloop: .wrap_target\nset x, 1\n.wrap", 1, 1),  # ayni satirda label
+    ("set x, 0\nset x, 1\n.wrap\nset x, 2", 0, 1),            # no .wrap_target: first instruction
+    ("set x, 0\n.wrap_target\nset x, 1\nset x, 2", 1, 2),     # no .wrap: last instruction
+    (".wrap_target\nset x, 0\n.wrap", 0, 0),                   # one-instruction loop
+    ("set x, 0\n.wrap\n.wrap_target\nset x, 1", 1, 0),        # wrap_bottom > wrap_top is possible
+    ("set x, 0\nloop: .wrap_target\nset x, 1\n.wrap", 1, 1),  # label on the same line
     (".word 0x7001\n.wrap_target\n.word 0x7002\n.wrap", 1, 1),
-    ("; yorum\n.WRAP_TARGET ; yorum\nset x, 0\n.Wrap", 0, 0),  # buyuk/kucuk harf, yorum
+    ("; yorum\n.WRAP_TARGET ; yorum\nset x, 0\n.Wrap", 0, 0),  # upper/lower case, comment
 ])
 def test_wrap_directives(source, bottom, top):
     prog = asm.assemble(source)
@@ -377,7 +377,7 @@ def test_wrap_follows_base():
 
 
 def test_wrap_does_not_change_the_words():
-    """Direktifler kelime uretmez: ayni kaynak direktifsiz de ayni kelimeleri verir."""
+    """Directives produce no words: the same source without directives gives the same words."""
     with_wrap = asm.assemble_file(PROGRAMS / "uart_rx_wrap.haay")
     plain = (PROGRAMS / "uart_rx_wrap.haay").read_text(encoding="utf-8")
     plain = "\n".join(l for l in plain.splitlines() if not l.strip().startswith(".wrap"))
@@ -385,14 +385,14 @@ def test_wrap_does_not_change_the_words():
 
 
 # ======================================================================
-# 8. Side-set (docs/isa.md bolum 3.9, 4.1, 9.6)
+# 8. Side-set (docs/isa.md section 3.9, 4.1, 9.6)
 # ======================================================================
 SIDE_CONFIGS = [(1, False), (2, False), (1, True), (2, True)]
 
 
 def side_field(count, opt, value, delay):
-    """[11:8] alanini docs/isa.md 4.1 tablosundan bit bit kurar (assembler'dan bagimsiz):
-    ustte en (opt), sonra s(count-1)..s0, en altta delay."""
+    """Builds the [11:8] field bit by bit from the table in docs/isa.md 4.1 (independent of the
+    assembler): en (opt) at the top, then s(count-1)..s0, delay at the bottom."""
     bits = []
     if opt:
         bits.append(0 if value is None else 1)
@@ -410,7 +410,8 @@ def directive(count, opt, pindirs=False):
 
 @pytest.mark.parametrize("count, opt", SIDE_CONFIGS)
 def test_side_field_matches_table(count, opt):
-    """Her side degeri ve her delay icin [11:8] alani tablodaki gibi; operand bitleri degismez."""
+    """For every side value and every delay the [11:8] field is as in the table; the operand bits do
+    not change."""
     max_delay = (1 << (4 - count - opt)) - 1
     for value in range(1 << count):
         for delay in range(max_delay + 1):
@@ -420,7 +421,7 @@ def test_side_field_matches_table(count, opt):
 
 @pytest.mark.parametrize("count, opt", [(1, True), (2, True)])
 def test_side_optional(count, opt):
-    """opt: side'siz instruction en = 0 alir, delay yine sinirli."""
+    """opt: an instruction without side gets en = 0, delay is still limited."""
     max_delay = (1 << (4 - count - opt)) - 1
     w = words(f"{directive(count, opt)}\njmp 3 [{max_delay}]")[0]
     assert w == (side_field(count, opt, None, max_delay) << 8) | 3
@@ -428,14 +429,14 @@ def test_side_optional(count, opt):
 
 
 @pytest.mark.parametrize("source, word", [
-    # docs/isa.md 3.9 ornekleri: I2C (1 opt pindirs) ve SPI (2 opt)
+    # examples in docs/isa.md 3.9: I2C (1 opt pindirs) and SPI (2 opt)
     (".side_set 1 opt pindirs\nwait 1 pin 1 side 0 [3]", 0x1BA1),
     (".side_set 1 opt pindirs\nout pindirs, 1 side 1 [2]", 0x3E81),
     (".side_set 1 opt pindirs\npull block", 0x4040),
     (".side_set 2 opt\nset pindirs, 3 side 2", 0x7C83),
     (".side_set 2 opt\njmp x--, 0 side 1 [1]", 0x0B40),
-    (".side_set 2\npull side 3", 0x4C40),            # operand'siz instruction
-    (".SIDE_SET 1\nset x, 0 SIDE 1 [7]", 0x7F20),      # buyuk/kucuk harf
+    (".side_set 2\npull side 3", 0x4C40),            # instruction without operand
+    (".SIDE_SET 1\nset x, 0 SIDE 1 [7]", 0x7F20),      # upper/lower case
     (".side_set 1\nl: set x, 0 side 1\njmp l side 0", None),
 ])
 def test_side_examples(source, word):
@@ -476,7 +477,7 @@ def test_side_errors(source, line, message):
 @pytest.mark.parametrize("count, opt", SIDE_CONFIGS)
 def test_side_execctrl(count, opt, pindirs):
     """EXECCTRL: [18:17] side_count, [19] side_pindir, [20] side_opt (docs/isa.md 9.6).
-    side_base ve release_on_disable host'un secimi: execctrl_for()."""
+    side_base and release_on_disable are the host's choice: execctrl_for()."""
     prog = asm.assemble(f"{directive(count, opt, pindirs)}\nset x, 0 side 0")
     assert prog.execctrl == (count << 17) | (pindirs << 19) | (opt << 20)
     assert prog.execctrl_for(side_base=9) == prog.execctrl | (9 << 13)
@@ -494,11 +495,11 @@ def test_side_and_wrap_execctrl():
 
 @pytest.mark.parametrize("count, opt", SIDE_CONFIGS)
 def test_side_round_trip(count, opt):
-    """Her kelime: side-set ayariyla disassemble -> assemble ayni kelimeyi verir."""
+    """Every word: with the side-set setting, disassemble -> assemble gives the same word."""
     ss = asm.SideSet(count, opt)
     head = ss.directive() + "\n"
     bad = [w for w in range(1 << 16) if words(head + asm.disassemble(w, ss)) != [w]]
-    assert not bad, f"{len(bad)} kelime: ilk {bad[0]:#06x} -> {asm.disassemble(bad[0], ss)}"
+    assert not bad, f"{len(bad)} words: first {bad[0]:#06x} -> {asm.disassemble(bad[0], ss)}"
 
 
 @pytest.mark.parametrize("word, side_set, text", [
@@ -507,14 +508,14 @@ def test_side_round_trip(count, opt):
     (0x0B40, asm.SideSet(2, True), "jmp x--, 0 side 1 [1]"),
     (0x7F20, asm.SideSet(1), "set x, 0 side 1 [7]"),
     (0x7020, asm.SideSet(2), "set x, 0 side 0"),
-    (0x7420, asm.SideSet(1, True), ".word 0x7420"),   # en = 0 ama s0 = 1: kullanilmayan bit
+    (0x7420, asm.SideSet(1, True), ".word 0x7420"),   # en = 0 but s0 = 1: unused bit
 ])
 def test_side_disassemble_text(word, side_set, text):
     assert asm.disassemble(word, side_set) == text
 
 
 def test_side_outputs(tmp_path, capsys):
-    """Listing, MicroPython modulu ve --disasm --side-set."""
+    """Listing, MicroPython module and --disasm --side-set."""
     src = tmp_path / "s.haay"
     src.write_text(".side_set 2 opt\nset pindirs, 3 side 2\nout pins, 1 [1]\njmp 0 side 1 [1]\n")
     prog = asm.assemble_file(src)

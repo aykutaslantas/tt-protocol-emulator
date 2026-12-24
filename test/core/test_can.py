@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-CAN TX testleri (core seviyesinde): can_tx.haay, 40 MHz, CLKDIV 10 (500 kbit/s).
-Hat modeli: test/common/models/can.py (ISS ve system testleriyle ayni). CAN TX pini uo_out[0].
+CAN TX tests (core level): can_tx.haay, 40 MHz, CLKDIV 10 (500 kbit/s).
+Line model: test/common/models/can.py (same as the ISS and system tests). CAN TX pin is uo_out[0].
 """
 
 import os
@@ -47,7 +47,8 @@ async def send(dut, ident, data, bus):
 
 @cocotb.test(timeout_time=20, timeout_unit="ms")
 async def test_can_frames(dut):
-    """Uc frame ayni calismada: dolgu bitleri cok olan, bos veri, normal; model hata gormez."""
+    """Three frames in the same run: one with many stuff bits, empty data, normal; the model sees no
+    error."""
     for ident, data in ((0x000, b"\x00" * 8), (0x7FF, b""), (0x123, b"\x55\xAA")):
         bus = can.CanBus()
         await send(dut, ident, data, bus)

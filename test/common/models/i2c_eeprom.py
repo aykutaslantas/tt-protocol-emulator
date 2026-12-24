@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
-"""I2C modelleri: EEPROM benzeri slave ve hattan bagimsiz protokol cozucu.
+"""I2C models: an EEPROM-like slave and a line-independent protocol decoder.
 
-  I2CSlave:   adres 0x50; register pointer yaz, sonra oku/yaz. ACK/NACK verir,
-              istenirse her byte'tan sonra clock stretching yapar.
-  I2CMonitor: START, STOP ve (byte, ack) kayitlari.
+  I2CSlave:   address 0x50; writes the register pointer, then reads/writes. Gives ACK/NACK,
+              optionally stretches the clock after every byte.
+  I2CMonitor: records START, STOP and (byte, ack).
 
-step(scl, sda) her clock cycle'inda hattin o anki degeriyle cagrilir. Slave'in hatti
-cekip cekmedigi sda_low / scl_low'dadir (open drain: hat modeli bunlari birlestirir).
-Core testi (test/core/test_i2c.py) ve sistem testi (test/test.py) ayni modelleri kullanir.
+step(scl, sda) is called on every clock cycle with the current line values. Whether the slave
+pulls the line is in sda_low / scl_low (open drain: the line model combines them).
+The core test (test/core/test_i2c.py) and the system test (test/test.py) use the same models.
 """
 
 ADDR = 0x50
@@ -16,14 +16,14 @@ ADDR = 0x50
 class I2CSlave:
     def __init__(self, addr=ADDR, stretch=0):
         self.addr = addr
-        self.stretch = stretch          # her byte sonunda SCL'yi kac cycle tutsun
+        self.stretch = stretch          # how many cycles to hold SCL after each byte
         self.mem = bytearray(256)
         self.ptr = 0
-        self.sda_low = False            # slave SDA'yi 0'a cekiyor mu
-        self.scl_low = False            # slave SCL'yi 0'a cekiyor mu (stretching)
+        self.sda_low = False            # is the slave pulling SDA to 0
+        self.scl_low = False            # is the slave pulling SCL to 0 (stretching)
         self.hold = 0
         self.stretches = 0
-        self.held = 0                   # master SCL'yi biraktigi halde slave'in tuttugu cycle'lar
+        self.held = 0                   # cycles the slave held although the master released SCL
         self.prev_scl, self.prev_sda = 1, 1
         self.mode = "idle"              # idle, addr, write, read_pending, read, ignore
         self.first_data = False
@@ -49,7 +49,7 @@ class I2CSlave:
                 self.mode = "ignore"
         else:                                            # write
             if self.first_data:
-                self.ptr = b                             # ilk byte: register pointer
+                self.ptr = b                             # first byte: register pointer
                 self.first_data = False
             else:
                 self.mem[self.ptr] = b
@@ -57,7 +57,7 @@ class I2CSlave:
             self.sda_low = True                          # ACK
 
     def step(self, scl, sda):
-        """Her clock cycle'inda hattin o anki degeriyle cagrilir."""
+        """Called on every clock cycle with the current line values."""
         if self.hold:
             self.hold -= 1
             if self.hold == 0:
@@ -65,7 +65,7 @@ class I2CSlave:
         pscl, psda = self.prev_scl, self.prev_sda
         self.prev_scl, self.prev_sda = scl, sda
 
-        if scl and pscl and psda and not sda:            # START (ya da repeated START)
+        if scl and pscl and psda and not sda:            # START (or repeated START)
             self.mode, self.nbit, self.shift = "addr", 0, 0
             self.sda_low = False
             return
@@ -75,17 +75,17 @@ class I2CSlave:
         if self.mode in ("idle", "ignore"):
             return
 
-        if scl and not pscl:                             # SCL yukseldi: ornekle
+        if scl and not pscl:                             # SCL rose: sample
             self.nbit += 1
             if self.nbit <= 8:
                 self.shift = ((self.shift << 1) | sda) & 0xFF
-            elif self.mode == "read":                    # 9. clock: master'in ACK'i
+            elif self.mode == "read":                    # 9th clock: the master's ACK
                 self.master_ack = (sda == 0)
-        elif pscl and not scl:                           # SCL dustu: sonraki biti sur
+        elif pscl and not scl:                           # SCL fell: drive the next bit
             if self.nbit == 8 and self.mode in ("addr", "write"):
                 self._got_byte(self.shift)
             elif self.nbit == 8 and self.mode == "read":
-                self.sda_low = False                     # master ACK versin diye birak
+                self.sda_low = False                     # release so the master can give ACK
             elif self.nbit == 9:
                 self.nbit, self.shift = 0, 0
                 self.sda_low = False
@@ -99,7 +99,7 @@ class I2CSlave:
                     if self.master_ack:
                         self._load_tx()
                     else:
-                        self.mode = "ignore"             # NACK: STOP'u bekle
+                        self.mode = "ignore"             # NACK: wait for STOP
             elif self.mode == "read" and 1 <= self.nbit <= 7:
                 self._drive_tx_bit(7 - self.nbit)
 
@@ -124,5 +124,5 @@ class I2CMonitor:
             if self.nbit <= 8:
                 self.shift = (self.shift << 1) | sda
             else:
-                self.log.append((self.shift, sda))       # (byte, ack biti)
+                self.log.append((self.shift, sda))       # (byte, ack bit)
                 self.nbit, self.shift = 0, 0

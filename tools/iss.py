@@ -2,36 +2,36 @@
 """
 iss.py - Protocol Emulator instruction set simulator (ISA v1 + wrap + side-set, docs/isa.md).
 
-Tek bir SM'in clock-accurate modeli: bir step() cagrisi = bir clock (yukselen kenar).
+Clock-accurate model of a single SM: one step() call = one clock (rising edge).
 
-Model SADECE docs/isa.md'den yazildi, RTL'e bakilmadan. Amac bagimsizlik: lockstep
-testinde RTL ile bu model yan yana kosar; bir fark cikarsa ya RTL'de, ya bu modelde,
-ya da dokumanda bir hata vardir. Kod yorumlarindaki "isa.md x.y" referanslari her
-davranisin dokumandaki kaynagini gosterir.
+The model was written ONLY from docs/isa.md, without looking at the RTL. The aim is
+independence: in the lockstep test this model runs side by side with the RTL; if they
+differ, there is a bug either in the RTL, in this model, or in the document. The
+"isa.md x.y" references in the code comments point to the source of each behavior in the document.
 
-Kutuphane olarak:
+As a library:
     from iss import Sm
-    sm = Sm()                          # input_latency=2, output_latency=1: pad seviyesi
-    sm.imem_write(0, words)            # program (assembler ciktisi)
+    sm = Sm()                          # input_latency=2, output_latency=1: pad level
+    sm.imem_write(0, words)            # program (assembler output)
     sm.set_clkdiv(0x0001_0000)         # SMn_CLKDIV
     sm.set_pinctrl(0x0000_2000)        # SMn_PINCTRL
-    sm.set_execctrl(prog.execctrl_for(side_base=4))   # SMn_EXECCTRL (SM kapaliyken)
+    sm.set_execctrl(prog.execctrl_for(side_base=4))   # SMn_EXECCTRL (while the SM is disabled)
     sm.enable()
-    st = sm.step(pins=0x0001)          # 1 clock; pad'deki giris pinleri
-    st.pc, st.x, st.pins, st.pad_out   # kenardan sonraki state
+    st = sm.step(pins=0x0001)          # 1 clock; input pins at the pad
+    st.pc, st.x, st.pins, st.pad_out   # state after the edge
 
-Zaman modeli (bir step = yukselen kenar k):
-  - step()'ler arasinda yapilan host cagrilari (set_*, enable, tx_push, rx_pop,
-    clear_*_overflow) k kenarindan ONCE yazilmis register / k kenarinda orneklenen
-    sinyal gibi davranir: SM yeni degeri k kenarinda kullanir.
-  - step(pins): pins, k kenarinda giriste duran degerdir.
-  - Donen State, k kenarindan sonraki register degerleridir.
+Time model (one step = rising edge k):
+  - Host calls made between step()s (set_*, enable, tx_push, rx_pop,
+    clear_*_overflow) behave like a register written BEFORE edge k / a signal sampled at
+    edge k: the SM uses the new value at edge k.
+  - step(pins): pins is the value present at the input at edge k.
+  - The returned State holds the register values after edge k.
 
-Gecikmeler (isa.md 3.7):
-  - input_latency=2: pins pad'deki degerdir, SM onu 2 kenar sonra gorur (2-FF sync).
-    input_latency=0: pins dogrudan SM'in gordugu degerdir (sm.v seviyesinde lockstep).
-  - output_latency=1: pad_out / pad_oe, SM register'larindan 1 clock sonra degisir.
-    output_latency=0: pad_out / pad_oe SM register'lariyla ayni anda degisir.
+Latencies (isa.md 3.7):
+  - input_latency=2: pins is the value at the pad, the SM sees it 2 edges later (2-FF sync).
+    input_latency=0: pins is directly the value the SM sees (lockstep at sm.v level).
+  - output_latency=1: pad_out / pad_oe change 1 clock after the SM registers.
+    output_latency=0: pad_out / pad_oe change at the same time as the SM registers.
 """
 
 from collections import deque
@@ -43,16 +43,16 @@ MASK32 = 0xFFFF_FFFF
 MASK16 = 0xFFFF
 MASK24 = 0xFF_FFFF
 
-# Opcode'lar (isa.md 4.2)
+# Opcodes (isa.md 4.2)
 OP_JMP, OP_WAIT, OP_IN, OP_OUT, OP_PULLPUSH, OP_SET = 0x0, 0x1, 0x2, 0x3, 0x4, 0x7
 
 
 class IssError(Exception):
-    """Modelin calistiramadigi bir durum (or. hic yuklenmemis bir adresi calistirmak)."""
+    """A state the model cannot run (e.g. executing an address that was never loaded)."""
 
 
 # ======================================================================
-# Konfigurasyon alanlari (isa.md 9.3, 9.4, 9.6)
+# Configuration fields (isa.md 9.3, 9.4, 9.6)
 # ======================================================================
 @dataclass(frozen=True)
 class ClkDiv:
@@ -67,14 +67,14 @@ class ClkDiv:
 @dataclass(frozen=True)
 class PinCtrl:
     out_base: int        # [3:0]
-    out_count: int       # [8:4]   0..16, 16 ustu 16 gibi davranir (isa.md 8.2)
+    out_count: int       # [8:4]   0..16, above 16 behaves like 16 (isa.md 8.2)
     set_base: int        # [12:9]
     set_count: int       # [15:13] 0..7
-    out_shiftdir: int    # [16]    0: saga (LSB once), 1: sola (MSB once)
+    out_shiftdir: int    # [16]    0: right (LSB first), 1: left (MSB first)
     start_addr: int      # [22:17]
     in_base: int         # [26:23]
-    jmp_pin: int         # [30:27] fiziksel pin
-    in_shiftdir: int     # [31]    0: yeni bitler bit 31'e, 1: bit 0'a
+    jmp_pin: int         # [30:27] physical pin
+    in_shiftdir: int     # [31]    0: new bits into bit 31, 1: into bit 0
 
     @classmethod
     def decode(cls, word):
@@ -101,14 +101,14 @@ class PinCtrl:
 class ExecCtrl:
     wrap_bottom: int     # [5:0]
     wrap_top: int        # [11:6]
-    wrap_en: int         # [12]    0: ISA v1 davranisi
+    wrap_en: int         # [12]    0: ISA v1 behavior
     side_base: int = 0   # [16:13]
-    side_count: int = 0  # [18:17] 0..2; 3 rezerve: side-set yok (isa.md 3.9)
-    side_pindir: int = 0 # [19]    1: side bitleri pindirs'e
-    side_opt: int = 0    # [20]    1: en ustteki side biti enable
-    release_on_disable: int = 0   # [21] 1: kapali SM hicbir pini surmez (isa.md 3.6)
+    side_count: int = 0  # [18:17] 0..2; 3 reserved: no side-set (isa.md 3.9)
+    side_pindir: int = 0 # [19]    1: side bits go to pindirs
+    side_opt: int = 0    # [20]    1: the topmost side bit is enable
+    release_on_disable: int = 0   # [21] 1: a disabled SM drives no pin (isa.md 3.6)
 
-    STORED = 0x3F_FFFF   # sadece [21:0] saklanir, [31:22] rezerve: okumada 0 (isa.md 9.6)
+    STORED = 0x3F_FFFF   # only [21:0] is stored, [31:22] reserved: reads 0 (isa.md 9.6)
 
     @classmethod
     def decode(cls, word):
@@ -123,13 +123,13 @@ class ExecCtrl:
 
     @property
     def side_pins(self):
-        """Side-set pin sayisi. side_count 3 rezerve: 0 (isa.md 3.9)."""
+        """Number of side-set pins. side_count 3 reserved: 0 (isa.md 3.9)."""
         return self.side_count if self.side_count in (1, 2) else 0
 
     @property
     def side_bits(self):
-        """Delay alaninin ustunden alinan bit sayisi. side_opt, side-set yoksa etkisiz
-        (side_count 0 ya da 3 ile side_opt = 1 rezerve: delay 4 bit kalir)."""
+        """Number of bits taken from the top of the delay field. side_opt has no effect without
+        side-set (side_count 0 or 3 with side_opt = 1 reserved: delay stays 4 bits)."""
         n = self.side_pins
         return n + (1 if n and self.side_opt else 0)
 
@@ -138,8 +138,8 @@ class ExecCtrl:
         return _group_mask(self.side_base, self.side_pins)
 
     def split(self, instr):
-        """[11:8] -> (delay, side degeri ya da None) (isa.md 3.9, 4.1).
-        None: bu instruction side pinlerine dokunmaz."""
+        """[11:8] -> (delay, side value or None) (isa.md 3.9, 4.1).
+        None: this instruction does not touch the side pins."""
         field = (instr >> 8) & 0xF
         delay_bits = 4 - self.side_bits
         delay = field & ((1 << delay_bits) - 1)
@@ -154,7 +154,7 @@ class ExecCtrl:
 
 
 def _group_mask(base, count):
-    """base .. base+count-1 pinleri; grup sarmaz, 15 ustu dahil degil (isa.md 8.2)."""
+    """Pins base .. base+count-1; the group does not wrap, above 15 is not included (isa.md 8.2)."""
     return (((1 << count) - 1) << base) & MASK16
 
 
@@ -179,9 +179,9 @@ class Fifo:
         return self.words[0] if self.words else None
 
     def edge(self, write, wdata, read, clear_overflow):
-        """Bir clock kenari. Kararlar kenar ONCESI doluluga gore verilir (isa.md 7.1):
-        dolu FIFO'ya yazma, ayni anda okuma olsa bile reddedilir; bos FIFO'dan okuma
-        yok sayilir. Ayni clock'ta overflow + clear: bayrak set kalir (isa.md 9.2)."""
+        """One clock edge. Decisions are made from the fullness BEFORE the edge (isa.md 7.1):
+        a write to a full FIFO is rejected even with a simultaneous read; a read from an
+        empty FIFO is ignored. Overflow + clear on the same clock: flag stays set (isa.md 9.2)."""
         was_full, was_empty = self.full, self.empty
         if clear_overflow:
             self.overflow = False
@@ -198,15 +198,15 @@ class Fifo:
 # Clock divider (isa.md 3.1)
 # ======================================================================
 class ClockDivider:
-    """Sayac 1'den baslar, her clock artar; limite ulasinca tick ve sayac 1'e doner.
-    Limit clkdiv_int, ya da onceki tick'teki frac toplami tasmissa clkdiv_int + 1.
-    clkdiv_int = 0: her clock tick, frac etkisiz."""
+    """The counter starts at 1, increments every clock; on reaching the limit, tick and the counter
+    returns to 1. The limit is clkdiv_int, or clkdiv_int + 1 if the frac sum overflowed at the
+    previous tick. clkdiv_int = 0: tick every clock, frac has no effect."""
 
     def __init__(self):
         self.hold()
 
     def hold(self):
-        """SM kapaliyken / reset'te baslangic durumu."""
+        """Initial state while the SM is disabled / at reset."""
         self.count = 1
         self.acc = 0
         self.extra = 0
@@ -225,16 +225,16 @@ class ClockDivider:
 
 
 # ======================================================================
-# State: her step()'ten sonra donen goruntu
+# State: the snapshot returned after each step()
 # ======================================================================
 @dataclass(frozen=True)
 class State:
-    cycle: int        # kac clock gecti (reset sonrasi)
+    cycle: int        # how many clocks have passed (since reset)
     en: bool
-    tick: bool        # bu kenarda tick vardi
-    executed: bool    # bu kenarda bir instruction execute oldu
-    stalled: bool     # bu kenarda instruction stall'daydi
-    pins_in: int      # SM'in bu kenarda gordugu giris vektoru (latency sonrasi)
+    tick: bool        # there was a tick on this edge
+    executed: bool    # an instruction was executed on this edge
+    stalled: bool     # the instruction was stalled on this edge
+    pins_in: int      # the input vector the SM saw on this edge (after latency)
     pc: int
     x: int
     osr: int
@@ -242,9 +242,9 @@ class State:
     pins: int
     pindirs: int
     oe: int           # pindirs & (out_mask | set_mask | side_mask)  (isa.md 8.3, 3.6)
-    delay: int        # delay sayaci
-    pad_out: int      # pad'e giden deger (cikis register'indan sonra)
-    pad_oe: int       # pad'e giden output enable
+    delay: int        # delay counter
+    pad_out: int      # value going to the pad (after the output register)
+    pad_oe: int       # output enable going to the pad
     tx_level: int
     rx_level: int
     tx_overflow: bool
@@ -262,11 +262,11 @@ class Sm:
             raise ValueError("output_latency must be 0 or 1")
         self.input_latency = input_latency
         self.output_latency = output_latency
-        self.imem = [None] * IMEM_WORDS        # reset yok: yuklenene kadar tanimsiz (isa.md 2.3)
+        self.imem = [None] * IMEM_WORDS        # no reset: undefined until loaded (isa.md 2.3)
         self.reset()
 
     # ------------------------------------------------------------------
-    # Reset (isa.md 2.1, 2.3, 9.1): imem disinda her sey baslangic degerine
+    # Reset (isa.md 2.1, 2.3, 9.1): everything except imem to its initial value
     # ------------------------------------------------------------------
     def reset(self):
         self.pc = 0
@@ -283,14 +283,14 @@ class Sm:
         self.pinctrl_word = 0
         self.execctrl_word = 0                  # wrap_en = 0 (isa.md 3.8, 9.1)
         self.en = False
-        # Giris senkronizer'i RTL'de reset'siz; model deterministik olsun diye 0.
+        # The input synchronizer has no reset in the RTL; 0 here to keep the model deterministic.
         self._sync = deque([0] * self.input_latency)
         self.pad_out = 0
         self.pad_oe = 0
-        # Instruction register (isa.md 3.2): pc'deki kelimenin kopyasi. SM bir adrese
-        # gecerken ya da kapaliyken her clock okunur; RTL'de reset'siz, model None ile baslar.
+        # Instruction register (isa.md 3.2): a copy of the word at pc. Read on every clock while the
+        # SM moves to an address or is disabled; no reset in the RTL, the model starts with None.
         self._instr = None
-        self._written = {}                     # bu clock'ta yazilan adresler -> eski kelime
+        self._written = {}                     # addresses written on this clock -> old word
         self.cycle = 0
         self._host = self._no_host_ops()
         self._last = None
@@ -300,12 +300,12 @@ class Sm:
         return {"tx_write": None, "rx_read": False, "clear_tx": False, "clear_rx": False}
 
     # ------------------------------------------------------------------
-    # Host tarafi (register yazmalari ve FIFO erisimi)
+    # Host side (register writes and FIFO access)
     # ------------------------------------------------------------------
     def imem_write(self, addr, words):
-        """IMEM_WRITE: addr'den itibaren kelimeleri yazar (adres artarak). Yazma bu
-        clock'un kenarinda etkili olur (isa.md 3.2): SM'in ayni kenarda aldigi kopya
-        eski kelimedir. self.imem yeni degeri hemen gosterir."""
+        """IMEM_WRITE: writes the words starting at addr (address increments). The write takes
+        effect at this clock's edge (isa.md 3.2): the copy the SM takes on the same edge is the
+        old word. self.imem shows the new value immediately."""
         if isinstance(words, int):
             words = [words]
         for i, w in enumerate(words):
@@ -322,8 +322,8 @@ class Sm:
         self.pinctrl_word = word & MASK32
 
     def set_execctrl(self, word):
-        """SMn_EXECCTRL. SM calisirken yazmanin etkisi tanimsiz (isa.md 9.5): model
-        bunu calistirmaz, hata verir."""
+        """SMn_EXECCTRL. The effect of writing while the SM runs is undefined (isa.md 9.5):
+        the model does not run it, raises an error."""
         if self.en:
             raise IssError("EXECCTRL written while the SM is enabled (undefined, isa.md 9.5)")
         self.execctrl_word = word & ExecCtrl.STORED
@@ -344,14 +344,14 @@ class Sm:
         return ExecCtrl.decode(self.execctrl_word)
 
     def tx_push(self, word):
-        """Host -> TX FIFO, bir sonraki kenarda (clock basina en fazla bir kelime)."""
+        """Host -> TX FIFO, at the next edge (at most one word per clock)."""
         if self._host["tx_write"] is not None:
             raise IssError("only one TX FIFO write per clock")
         self._host["tx_write"] = word & MASK32
 
     def rx_pop(self):
-        """RX FIFO'nun en eski kelimesini dondurur ve bir sonraki kenarda cikarir.
-        FIFO bossa None doner, hicbir sey cikarilmaz (clock basina en fazla bir okuma)."""
+        """Returns the oldest word of the RX FIFO and pops it at the next edge.
+        None if the FIFO is empty, nothing is popped (at most one read per clock)."""
         if self._host["rx_read"]:
             raise IssError("only one RX FIFO read per clock")
         if self.rx.empty:
@@ -366,50 +366,50 @@ class Sm:
         self._host["clear_rx"] = True
 
     # ------------------------------------------------------------------
-    # Bir clock
+    # One clock
     # ------------------------------------------------------------------
     def step(self, pins=0, cycle_cnt=0):
-        """Bir clock. cycle_cnt: core'daki ortak sayacin bu clock'taki (kenar oncesi)
-        degeri; pinler gibi disaridan gelen bir giris, `in cnt` bunu okur."""
+        """One clock. cycle_cnt: the value of the shared counter in the core at this clock (before
+        the edge); an input coming from outside like the pins, `in cnt` reads it."""
         cfg_div = self.clkdiv
         cfg_pin = self.pinctrl
         cfg_exec = self.execctrl
         pins_in = self._input(pins & MASK16)
 
-        # Cikis register'i kenardan ONCEKI SM degerlerini yakalar (isa.md 3.7)
+        # The output register captures the SM values from BEFORE the edge (isa.md 3.7)
         old_out, old_oe = self._drive(cfg_pin, cfg_exec, self.en)
 
         tick = executed = stalled = False
         tx_pop = False
-        rx_push = None                       # None ya da itilen kelime
+        rx_push = None                       # None or the pushed word
 
         if not self.en:
-            # isa.md 3.6: pc <- start_addr her clock, delay temizlenir, divider tutulur
+            # isa.md 3.6: pc <- start_addr every clock, delay cleared, divider held
             self.pc = cfg_pin.start_addr
             self.delay = 0
             self.divider.hold()
-            self._instr = self._read_before_edge(self.pc)   # isa.md 3.2: her clock
+            self._instr = self._read_before_edge(self.pc)   # isa.md 3.2: every clock
         else:
             tick = self.divider.edge(cfg_div)
             if tick:
                 if self.delay != 0:
                     self.delay -= 1          # isa.md 3.3
                 else:
-                    # Issue (isa.md 3.9): delay bitti, instruction bu tick'te deneniyor
+                    # Issue (isa.md 3.9): delay is over, the instruction is tried on this tick
                     instr = self._fetch()
                     if self._stalled(instr, cfg_pin, pins_in):
-                        stalled = True       # isa.md 3.4: side-set disinda hicbir sey degismez
+                        stalled = True       # isa.md 3.4: nothing changes except side-set
                     else:
                         executed = True
                         tx_pop, rx_push = self._execute(instr, cfg_pin, cfg_exec, pins_in,
                                                                 cycle_cnt)
-                        # isa.md 3.2: yeni pc'deki kelime ayni kenarda okunur
+                        # isa.md 3.2: the word at the new pc is read on the same edge
                         self._instr = self._read_before_edge(self.pc)
-                    # Side-set issue'da, stall olsa da; instruction'in kendi yazmasindan
-                    # SONRA uygulanir: ayni pinde side-set kazanir (isa.md 3.9)
+                    # Side-set applies at issue, even on stall; AFTER the instruction's own
+                    # write: on the same pin side-set wins (isa.md 3.9)
                     self._side_set(instr, cfg_exec)
 
-        # FIFO'lar ayni kenarda (isa.md 7.1)
+        # FIFOs on the same edge (isa.md 7.1)
         h = self._host
         self.tx.edge(write=h["tx_write"] is not None, wdata=h["tx_write"] or 0,
                      read=tx_pop, clear_overflow=h["clear_tx"])
@@ -435,7 +435,7 @@ class Sm:
         return self._last
 
     def run(self, cycles, pins=0):
-        """cycles kadar step(); pins sabit bir deger ya da cycle -> deger fonksiyonu."""
+        """step() for cycles clocks; pins is a constant value or a cycle -> value function."""
         states = []
         for _ in range(cycles):
             p = pins(self.cycle) if callable(pins) else pins
@@ -447,25 +447,25 @@ class Sm:
         return self._last
 
     # ------------------------------------------------------------------
-    # Yardimcilar
+    # Helpers
     # ------------------------------------------------------------------
     def _input(self, pins):
-        """Giris gecikme hatti: SM, input_latency kenar onceki pad degerini gorur."""
+        """Input delay line: the SM sees the pad value from input_latency edges earlier."""
         if self.input_latency == 0:
             return pins
         self._sync.append(pins)
         return self._sync.popleft()
 
     def _drive(self, cfg_pin, cfg_exec, en):
-        """Tek SM icin pad'e giden deger: suruluyorsa pins, degilse 0 (isa.md 8.3, 8.4).
-        release_on_disable = 1 ve SM kapali: hicbir pin surulmez (isa.md 3.6)."""
+        """The value going to the pad for a single SM: pins if driven, else 0 (isa.md 8.3, 8.4).
+        release_on_disable = 1 and SM disabled: no pin is driven (isa.md 3.6)."""
         if cfg_exec.release_on_disable and not en:
             return 0, 0
         oe = self.pindirs & (cfg_pin.out_mask | cfg_pin.set_mask | cfg_exec.side_mask)
         return self.pins & oe, oe
 
     def _side_set(self, instr, cfg_exec):
-        """isa.md 3.9: side degeri side_base'den baslayan pinlere (pins ya da pindirs)."""
+        """isa.md 3.9: side value to the pins (pins or pindirs) starting at side_base."""
         _, side = cfg_exec.split(instr)
         if side is None:
             return
@@ -476,56 +476,56 @@ class Sm:
             self.pins = _merge(self.pins, side, cfg_exec.side_base, mask)
 
     def _read_before_edge(self, addr):
-        """Kenar oncesi imem icerigi: bu clock'ta yazilan adres icin eski kelime."""
+        """imem contents before the edge: the old word for the address written on this clock."""
         return self._written.get(addr, self.imem[addr])
 
     def _fetch(self):
         word = self._instr
         if word is None:
-            # Kopya tanimsiz: kopya alinirken adres hic yazilmamisti. RTL'de instr_q X olurdu;
-            # SPI uzerinden olamaz (yazma ile acma arasinda en az bir frame var). Model o
-            # durumda bellegi okur; hic yuklenmemis adres yine hata verir.
+            # The copy is undefined: the address was never written when the copy was taken. In the
+            # RTL instr_q would be X; it cannot happen over SPI (at least one frame between write
+            # and enable). Here the model reads the memory; an address never loaded still errors.
             word = self.imem[self.pc]
         if word is None:
             raise IssError(f"instruction at address {self.pc} was never loaded")
         return word
 
     # ------------------------------------------------------------------
-    # Instruction'lar (isa.md 4, 5, 6)
+    # Instructions (isa.md 4, 5, 6)
     # ------------------------------------------------------------------
     @staticmethod
     def _wait_pin(instr, cfg_pin):
-        """WAIT'in test ettigi fiziksel pin; rezerve kaynakta None (isa.md 5.2)."""
+        """The physical pin WAIT tests; None for a reserved source (isa.md 5.2)."""
         src, idx = (instr >> 5) & 0x3, instr & 0xF
         if src == 0b00:
-            return idx                               # gpio: mutlak
+            return idx                               # gpio: absolute
         if src == 0b01:
-            return (cfg_pin.in_base + idx) & 0xF     # pin: in_base'e gore, mod 16
-        return None                                  # 1x: rezerve, hic stall yok
+            return (cfg_pin.in_base + idx) & 0xF     # pin: relative to in_base, mod 16
+        return None                                  # 1x: reserved, never stalls
 
     def _stalled(self, instr, cfg_pin, pins_in):
-        """Stall kosulu (isa.md 3.4, 5.2, 5.5, 5.6). Sadece delay sayaci 0'ken bakilir."""
+        """Stall condition (isa.md 3.4, 5.2, 5.5, 5.6). Checked only when the delay counter is 0."""
         opcode = (instr >> 12) & 0xF
         if opcode == OP_WAIT:
             pin = self._wait_pin(instr, cfg_pin)
             level = (instr >> 7) & 1
             return pin is not None and ((pins_in >> pin) & 1) != level
-        if opcode == OP_PULLPUSH and (instr >> 6) & 1:   # sadece blocking bicim
+        if opcode == OP_PULLPUSH and (instr >> 6) & 1:   # blocking form only
             is_push = (instr >> 7) & 1
             return self.rx.full if is_push else self.tx.empty
         return False
 
     def _execute(self, instr, cfg_pin, cfg_exec, pins_in, cycle_cnt=0):
-        """Instruction'in butun etkileri bu kenarda, birlikte (isa.md 3.2).
-        Donus: (tx_pop, rx_push); rx_push None ya da RX FIFO'ya itilen kelime."""
+        """All effects of the instruction on this edge, together (isa.md 3.2).
+        Returns: (tx_pop, rx_push); rx_push is None or the word pushed to the RX FIFO."""
         opcode = (instr >> 12) & 0xF
         operand = instr & 0xFF
-        self.delay, _ = cfg_exec.split(instr)        # isa.md 3.3, 3.9: side bitleri haric
+        self.delay, _ = cfg_exec.split(instr)        # isa.md 3.3, 3.9: except the side bits
         if cfg_exec.wrap_en and self.pc == cfg_exec.wrap_top:
-            next_pc = cfg_exec.wrap_bottom           # isa.md 3.8: wrap noktasi
+            next_pc = cfg_exec.wrap_bottom           # isa.md 3.8: wrap point
         else:
-            next_pc = (self.pc + 1) % IMEM_WORDS     # isa.md 5: varsayilan
-        # Alinan bir JMP her iki durumda da next_pc'yi ezer (isa.md 3.8, 5.1)
+            next_pc = (self.pc + 1) % IMEM_WORDS     # isa.md 5: default
+        # A taken JMP overrides next_pc in both cases (isa.md 3.8, 5.1)
         tx_pop, rx_push = False, None
 
         if opcode == OP_JMP:                         # isa.md 5.1
@@ -533,41 +533,41 @@ class Sm:
             if cond == 0b00:
                 taken = True
             elif cond == 0b01:
-                taken = self.x != 0                  # karar azaltmadan ONCEKI x ile
-                self.x = (self.x - 1) & MASK32       # her durumda azalir
+                taken = self.x != 0                  # with x from BEFORE the decrement
+                self.x = (self.x - 1) & MASK32       # decrements in every case
             elif cond == 0b10:
                 taken = self.x == 0
             else:
-                taken = bool((pins_in >> cfg_pin.jmp_pin) & 1)   # fiziksel pin
+                taken = bool((pins_in >> cfg_pin.jmp_pin) & 1)   # physical pin
             if taken:
                 next_pc = addr
 
-        elif opcode == OP_WAIT:                      # isa.md 5.2: stall gecti, baska etki yok
+        elif opcode == OP_WAIT:                      # isa.md 5.2: the stall passed, no other effect
             pass
 
         elif opcode == OP_IN:                        # isa.md 5.3, 6.2
             src, n = operand >> 5, _bit_count(operand)
             if src == 0b000:
-                value = pins_in >> cfg_pin.in_base   # sarmaz: 15 ustu 0 (zero-extend)
+                value = pins_in >> cfg_pin.in_base   # does not wrap: above 15 is 0 (zero-extend)
             elif src == 0b001:
                 value = self.x
             elif src == 0b010:
-                value = cycle_cnt & MASK24           # cnt: 24 bit, ust 8 bit 0
+                value = cycle_cnt & MASK24           # cnt: 24 bits, upper 8 bits 0
             else:
-                value = 0                            # null ve rezerve kaynaklar
+                value = 0                            # null and reserved sources
             bits = value & _mask(n)
             if cfg_pin.in_shiftdir:
-                self.isr = ((self.isr << n) | bits) & MASK32         # yeni bitler bit 0'a
+                self.isr = ((self.isr << n) | bits) & MASK32         # new bits into bit 0
             else:
-                self.isr = (self.isr >> n) | ((bits << (32 - n)) & MASK32)  # bit 31'e
+                self.isr = (self.isr >> n) | ((bits << (32 - n)) & MASK32)  # into bit 31
 
         elif opcode == OP_OUT:                       # isa.md 5.4, 6.1
             dest, n = operand >> 5, _bit_count(operand)
             if cfg_pin.out_shiftdir:
-                data = self.osr >> (32 - n)          # MSB once
+                data = self.osr >> (32 - n)          # MSB first
                 self.osr = (self.osr << n) & MASK32
             else:
-                data = self.osr & _mask(n)           # LSB once
+                data = self.osr & _mask(n)           # LSB first
                 self.osr = self.osr >> n
             mask = cfg_pin.out_mask
             if dest == 0b000:
@@ -576,14 +576,14 @@ class Sm:
                 self.x = data
             elif dest == 0b100:
                 self.pindirs = _merge(self.pindirs, data, cfg_pin.out_base, mask)
-            # diger hedefler rezerve: sadece OSR kayar
+            # other destinations reserved: only OSR shifts
 
         elif opcode == OP_PULLPUSH:
             if operand >> 7:                         # PUSH, isa.md 5.6
-                rx_push = self.isr                   # temizlenmeden onceki ISR
-                self.isr = 0                         # FIFO doluysa da (noblock) temizlenir
+                rx_push = self.isr                   # ISR before it is cleared
+                self.isr = 0                         # cleared even if the FIFO is full (noblock)
             else:                                    # PULL, isa.md 5.5
-                if self.tx.empty:                    # buraya sadece noblock bicim gelir
+                if self.tx.empty:                    # only the noblock form gets here
                     self.osr = self.x
                 else:
                     self.osr = self.tx.head
@@ -598,16 +598,16 @@ class Sm:
                 self.x = value
             elif dest == 0b100:
                 self.pindirs = _merge(self.pindirs, value, cfg_pin.set_base, mask)
-            # diger hedefler rezerve: etkisiz
+            # other destinations reserved: no effect
 
-        # Diger opcode'lar rezerve: NOP, delay gecerli (isa.md 5.8)
+        # Other opcodes reserved: NOP, delay is valid (isa.md 5.8)
 
         self.pc = next_pc
         return tx_pop, rx_push
 
 
 def _bit_count(operand):
-    """IN/OUT bit sayisi: 0 = 32 (isa.md 6.3)."""
+    """IN/OUT bit count: 0 = 32 (isa.md 6.3)."""
     return (operand & 0x1F) or 32
 
 
@@ -616,15 +616,15 @@ def _mask(n):
 
 
 def _merge(reg, data, base, mask):
-    """data[15:0]'i base'ten itibaren grubun pinlerine yazar; grup disi pinler degismez."""
+    """Writes data[15:0] to the pins of the group from base; other pins are unchanged."""
     return (reg & ~mask & MASK16) | (((data & MASK16) << base) & mask)
 
 
 # ======================================================================
-# Komut satiri: bir .haay programini calistirip trace basar
+# Command line: runs a .haay program and prints the trace
 # ======================================================================
 def _parse_clkdiv(text):
-    """'65' ya da '65:26' (int:frac) -> SMn_CLKDIV kelimesi."""
+    """'65' or '65:26' (int:frac) -> SMn_CLKDIV word."""
     integer, _, frac = text.partition(":")
     return ((int(integer, 0) & 0xFFFF) << 16) | ((int(frac or "0", 0) & 0xFF) << 8)
 
@@ -673,7 +673,7 @@ def main(argv=None):
     sm.set_pinctrl(pinctrl)
     sm.set_execctrl(prog.execctrl if args.execctrl is None else args.execctrl)
     sm.step(args.pins)
-    sm.step(args.pins)                   # giris senkronizer'i dolsun
+    sm.step(args.pins)                   # let the input synchronizer fill
     sm.enable()
     tx = list(args.tx)
     rx = []
