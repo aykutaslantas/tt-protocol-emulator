@@ -1,18 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Lockstep testi: RTL core (4 SM) ile ISS (tools/iss.py) yan yana, her clock karsilastirilir.
+"""Lockstep test: the RTL core (4 SMs) and the ISS (tools/iss.py) side by side, compared each clock.
 
-Ayni program, ayni config, ayni giris pinleri ve ayni host trafigi (TX push, RX pop,
-overflow temizleme, enable/disable) iki tarafa da verilir. Her kenardan sonra her SM'in
-register'lari (pc, x, osr, isr, pins, pindirs, delay), FIFO durumlari, kenar oncesi
-tick/execute/stall kararlari ve core'un registered pin cikislari karsilastirilir.
-Bir fark RTL'de, ISS'te ya da isa.md'de bir hatadir.
+The same program, the same config, the same input pins and the same host traffic (TX push, RX pop,
+overflow clearing, enable/disable) are given to both sides. After every edge, the registers of
+each SM (pc, x, osr, isr, pins, pindirs, delay), the FIFO states, the tick/execute/stall
+decisions from before the edge and the registered pin outputs of the core are compared.
+A difference is a bug in the RTL, in the ISS, or in isa.md.
 
-Seviye: core.v. Girisler core'a senkronize gelir (synchronizer project.v'de), bu yuzden
-ISS input_latency=0; core cikislari registered, ISS output_latency=1 (isa.md 3.7).
-ISS tek SM modeller; 4 SM'in pin birlestirmesi burada isa.md 8.4'e gore yapilir.
+Level: core.v. Inputs reach the core synchronized (the synchronizer is in project.v), so the
+ISS has input_latency=0; the core outputs are registered, the ISS has output_latency=1 (isa.md 3.7).
+The ISS models a single SM; the merging of the pins of the 4 SMs is done here per isa.md 8.4.
 
-Tekrar uretmek icin: LOCKSTEP_SEED=<seed> make  (hata mesajinda seed yazar).
-Daha uzun kosu: LOCKSTEP_RUNS, LOCKSTEP_CYCLES.
+To reproduce: LOCKSTEP_SEED=<seed> make  (the seed is in the error message).
+Longer run: LOCKSTEP_RUNS, LOCKSTEP_CYCLES.
 """
 
 import os
@@ -31,7 +31,7 @@ NSM = 4
 PROGRAMS = Path(__file__).resolve().parents[2] / "tools" / "programs"
 REGS = (("pc", "pc"), ("x", "x"), ("osr", "osr"), ("isr", "isr"),
         ("pins", "pins"), ("pindirs", "pindirs"), ("delay", "delay_cnt"))
-TRACE = 12            # hata mesajinda gosterilecek son clock sayisi
+TRACE = 12            # number of last clocks to show in the error message
 
 
 def env_int(name, default):
@@ -39,14 +39,14 @@ def env_int(name, default):
 
 
 def val(handle):
-    """RTL sinyalinin degeri; X/Z ise None (fark olarak raporlanir)."""
+    """Value of the RTL signal; None if X/Z (reported as a difference)."""
     v = handle.value
     return int(v) if v.is_resolvable else None
 
 
 def merge_pads(states):
-    """4 SM'in pad degerleri -> core cikisi: pini suren en buyuk numarali SM kazanir
-    (isa.md 8.4). Kimse surmuyorsa 0."""
+    """Pad values of the 4 SMs -> core output: the highest-numbered SM that drives the pin wins
+    (isa.md 8.4). 0 if nobody drives."""
     out = oe = 0
     for st in states:
         out = (out & ~st.pad_oe) | (st.pad_out & st.pad_oe)
@@ -55,7 +55,7 @@ def merge_pads(states):
 
 
 # ======================================================================
-# Rastgele config
+# Random config
 # ======================================================================
 def rand_clkdiv(rng):
     integer = rng.choice([0, 1, 1, 1, 2, 3, rng.randint(0, 6)])
@@ -71,9 +71,9 @@ def rand_pinctrl(rng, start=None):
 
 
 def rand_word(rng):
-    """Rastgele instruction kelimesi. %10'u tamamen rastgele 16 bit (rezerve opcode,
-    kaynak ve hedefler dahil); gerisi opcode'lara agirlikli dagilir ve cogunlukla
-    delay'siz, boylece SM'ler bekleyerek degil calisarak vakit gecirir."""
+    """Random instruction word. 10% is fully random 16 bits (including reserved opcodes,
+    sources and destinations); the rest is distributed weighted toward the opcodes and mostly
+    without delay, so the SMs spend their time running rather than waiting."""
     if rng.random() < 0.1:
         return rng.getrandbits(16)
     op = rng.choice([0x0, 0x0, 0x1, 0x2, 0x3, 0x4, 0x4, 0x4, 0x7, 0x7,
@@ -83,9 +83,9 @@ def rand_word(rng):
 
 
 def rand_execctrl(rng):
-    """0 (v1), sadece wrap, ya da 22 bitin hepsi rastgele (side-set, rezerve side_count = 3
-    ve side_opt'lu side_count = 0, release_on_disable dahil). Bazen [31:22] de dolu:
-    rezerve bitler etkisiz olmali (isa.md 9.6)."""
+    """0 (v1), wrap only, or all 22 bits random (side-set, reserved side_count = 3
+    and side_count = 0 with side_opt, including release_on_disable). Sometimes [31:22] is
+    filled too: reserved bits must have no effect (isa.md 9.6)."""
     word = rng.choice([0, rng.getrandbits(13), rng.getrandbits(13) | (1 << 12),
                        rng.getrandbits(22), rng.getrandbits(22), rng.getrandbits(22)])
     if rng.random() < 0.1:
@@ -94,7 +94,7 @@ def rand_execctrl(rng):
 
 
 # ======================================================================
-# Test tezgahi
+# Test bench
 # ======================================================================
 class Lockstep:
     def __init__(self, dut, seed):
@@ -109,12 +109,12 @@ class Lockstep:
         self.cfg = [[0, 0, 0] for _ in range(NSM)]      # clkdiv, pinctrl, execctrl
         self.en = 0
         self.cycle = 0
-        self.cnt = None                     # tezgahin cycle sayaci modeli (bkz. count_cycles)
+        self.cnt = None                     # model of the bench's cycle counter (see count_cycles)
         self.trace = []
-        self.mode = ["normal"] * NSM        # host trafik fazi, SM basina (bkz. HOST_MODES)
-        self.cov = Counter()                # kapsam: hangi durumlar gercekten olustu
+        self.mode = ["normal"] * NSM        # host traffic phase, per SM (see HOST_MODES)
+        self.cov = Counter()                # coverage: which situations really occurred
 
-    # --- tezgah girisleri ---
+    # --- bench inputs ---
     def idle_inputs(self):
         d = self.dut
         d.imem_we.value = 0
@@ -137,9 +137,9 @@ class Lockstep:
             getattr(d, name).value = word
 
     async def reset(self):
-        """RTL reset + bastan ISS. imem iki tarafta da reset'te korunur (isa.md 2.3)."""
+        """RTL reset + ISS from scratch. imem is kept on both sides at reset (isa.md 2.3)."""
         d = self.dut
-        await FallingEdge(d.clk)            # ReadOnly fazindan cik
+        await FallingEdge(d.clk)            # leave the ReadOnly phase
         self.en = 0
         self.write_cfg()
         self.idle_inputs()
@@ -152,7 +152,7 @@ class Lockstep:
             sm.imem_write(0, self.imem)
 
     async def load_imem(self, words):
-        """Butun SM'ler kapaliyken 64 kelimeyi IMEM_WRITE portundan yaz."""
+        """Write 64 words through the IMEM_WRITE port while all SMs are disabled."""
         assert len(words) == IMEM_WORDS and self.en == 0
         d = self.dut
         for a, w in enumerate(words):
@@ -167,7 +167,7 @@ class Lockstep:
             sm.imem_write(0, self.imem)
 
     def configure(self, i, clkdiv, pinctrl, execctrl):
-        assert not (self.en >> i) & 1, "config sadece SM kapaliyken yazilir (isa.md 9.5)"
+        assert not (self.en >> i) & 1, "config is written only while the SM is disabled (isa.md 9.5)"
         self.cfg[i] = [clkdiv, pinctrl, execctrl]
         self.iss[i].set_clkdiv(clkdiv)
         self.iss[i].set_pinctrl(pinctrl)
@@ -178,9 +178,9 @@ class Lockstep:
         self.iss[i].enable(on)
 
     async def count_cycles(self):
-        """Ortak cycle sayacinin modeli: reset'te 0, sonra her yukselen kenarda +1, 24 bitte
-        sarar. load_imem ve reset clock'lari dahil her kenar sayilir; ISS'in kendi cycle'i
-        sadece step() edilen clock'lari saydigi icin bu is icin kullanilamaz."""
+        """Model of the shared cycle counter: 0 at reset, then +1 on every rising edge, wraps at 24
+        bits. Every edge is counted, including load_imem and the reset clocks; the ISS's own cycle
+        counts only the clocks that are step()ed, so it cannot be used for this."""
         d = self.dut
         while True:
             await RisingEdge(d.clk)
@@ -190,12 +190,12 @@ class Lockstep:
             elif rst_n == 1 and self.cnt is not None:
                 self.cnt = (self.cnt + 1) & MASK24
 
-    # --- bir clock ---
+    # --- one clock ---
     async def clock(self, pins, host, imem=None):
-        """Kenar oncesi girisleri sur, kenari isle, iki tarafi karsilastir.
-        host(i, lockstep) her SM icin bu clock'un host islemlerini secer ve
-        (tx_push, rx_pop, clear_tx, clear_rx) dondurur. imem: (adres, kelime) ya da
-        None; SM'ler calisirken IMEM_WRITE (isa.md 3.2)."""
+        """Drive the inputs before the edge, process the edge, compare both sides.
+        host(i, lockstep) picks the host operations of this clock for each SM and returns
+        (tx_push, rx_pop, clear_tx, clear_rx). imem: (address, word) or
+        None; IMEM_WRITE while the SMs run (isa.md 3.2)."""
         d = self.dut
         await FallingEdge(d.clk)
         if imem is None:
@@ -215,7 +215,7 @@ class Lockstep:
             want_tx, want_pop, want_ctx, want_crx = host(i, self)
             if want_tx:
                 tx_push |= 1 << i
-                tx_word = word_for_tx       # core'da TX veri bus'i tek: ayni kelime
+                tx_word = word_for_tx       # the TX data bus in the core is single: the same word
                 self.iss[i].tx_push(word_for_tx)
             if want_pop:
                 head = self.iss[i].rx_pop()
@@ -236,7 +236,7 @@ class Lockstep:
         d.tx_clear_ovf.value = clr_tx
         d.rx_clear_ovf.value = clr_rx
 
-        # Kenar oncesi: kombinasyonel kararlar ve FWFT RX cikisi
+        # Before the edge: combinational decisions and the FWFT RX output
         await ReadOnly()
         pre = []
         for i in range(NSM):
@@ -244,11 +244,11 @@ class Lockstep:
             en, tick, delay = val(sm.en), val(sm.tick), val(sm.delay_cnt)
             ex, stall = val(sm.exec), val(sm.stall)
             pre.append((en, tick, delay, ex, stall))
-        # Ortak sayac: IN'in calistigi clock'taki deger ISS'e giris olarak verilir
+        # Shared counter: the value at the clock where IN runs is given to the ISS as an input
         cnt = self.cnt
         self.check(None, "cycle_cnt", val(d.cycle_cnt), cnt)
-        # rx_rdata 4 SM'in bus'i: bos FIFO'larin X'i digerlerini bozmasin diye dilimle
-        bits = str(d.rx_rdata.value)                    # MSB once
+        # rx_rdata is the bus of the 4 SMs: slice so X of empty FIFOs does not corrupt the others
+        bits = str(d.rx_rdata.value)                    # MSB first
         for i, head in rx_heads:
             word = bits[len(bits) - 32 * (i + 1):len(bits) - 32 * i]
             got = int(word, 2) if set(word) <= {"0", "1"} else None
@@ -272,7 +272,7 @@ class Lockstep:
         del self.trace[:-TRACE]
         self.compare(states, pre)
 
-    # --- kapsam ---
+    # --- coverage ---
     def cover(self, i, before, st):
         en, pc, x, tx_empty, rx_full, tx_ovf, rx_ovf = before
         ex = self.iss[i].execctrl
@@ -329,17 +329,17 @@ class Lockstep:
     def check_coverage(self, required):
         log = self.dut._log
         for k in sorted(self.cov):
-            log.info(f"  kapsam {k:32s} {self.cov[k]}")
+            log.info(f"  coverage {k:32s} {self.cov[k]}")
         missing = [k for k in required if self.cov[k] == 0]
-        assert not missing, f"seed={self.seed}: olusmayan durumlar: {missing}"
+        assert not missing, f"seed={self.seed}: situations that never occurred: {missing}"
 
-    # --- karsilastirma ---
+    # --- comparison ---
     def compare(self, states, pre):
         d = self.dut
         for i, st in enumerate(states):
             sm = self.sms[i]
             en, tick, delay, ex, stall = pre[i]
-            # kenar oncesi kararlar
+            # decisions before the edge
             rtl_tick = None if None in (en, tick) else bool(en and tick)
             self.check(i, "tick", rtl_tick, st.tick)
             self.check(i, "execute", None if ex is None else bool(ex), st.executed)
@@ -348,10 +348,10 @@ class Lockstep:
             else:
                 rtl_stalled = bool(en and tick and delay == 0 and stall)
             self.check(i, "stall", rtl_stalled, st.stalled)
-            # kenar sonrasi register'lar
+            # registers after the edge
             for field, rtl_name in REGS:
                 self.check(i, field, val(getattr(sm, rtl_name)), getattr(st, field))
-            # FIFO'lar
+            # FIFOs
             self.check(i, "tx_level", val(self.txf[i].count), st.tx_level)
             self.check(i, "rx_level", val(self.rxf[i].count), st.rx_level)
             self.check(i, "tx_overflow", val(self.txf[i].overflow), int(st.tx_overflow))
@@ -364,13 +364,13 @@ class Lockstep:
         if rtl == iss:
             return
         who = "core" if i is None else f"SM{i}"
-        lines = [f"LOCKSTEP FARKI seed={self.seed} clock={self.cycle} {who} {field}: "
+        lines = [f"LOCKSTEP DIFFERENCE seed={self.seed} clock={self.cycle} {who} {field}: "
                  f"RTL={fmt(rtl)} ISS={fmt(iss)}"]
         if i is not None:
             c = self.cfg[i]
             lines.append(f"  SM{i} config: CLKDIV={c[0]:#010x} PINCTRL={c[1]:#010x} "
                          f"EXECCTRL={c[2]:#010x} en={(self.en >> i) & 1}")
-            lines.append(f"  son {TRACE} clock (ISS):")
+            lines.append(f"  last {TRACE} clock (ISS):")
             for cyc, pins, states in self.trace:
                 st = states[i]
                 word = self.imem[st.pc]
@@ -378,7 +378,7 @@ class Lockstep:
                              f"[{asm.disassemble(word):24s}] w={word:04x} x={st.x:08x} osr={st.osr:08x} "
                              f"isr={st.isr:08x} pins={st.pins:04x} dirs={st.pindirs:04x} "
                              f"d={st.delay} ex={int(st.executed)} st={int(st.stalled)}")
-        lines.append(f"  tekrar: LOCKSTEP_SEED={self.seed} make")
+        lines.append(f"  reproduce: LOCKSTEP_SEED={self.seed} make")
         raise AssertionError("\n".join(lines))
 
 
@@ -391,13 +391,13 @@ def fmt(v):
 
 
 # ======================================================================
-# Host trafigi
+# Host traffic
 # ======================================================================
 OPNAMES = {0x0: "jmp", 0x1: "wait", 0x2: "in", 0x3: "out", 0x7: "set"}
 
-# Host trafik fazlari: (TX push olasiligi, RX pop olasiligi). 'starve' TX'i bos birakir
-# (blocking PULL bekler, noblock PULL x'i alir), 'stuck' RX'i doldurur (blocking PUSH
-# bekler, noblock PUSH overflow), 'flood' TX'i tasirir.
+# Host traffic phases: (TX push probability, RX pop probability). 'starve' leaves TX empty
+# (blocking PULL waits, noblock PULL takes x), 'stuck' fills RX (blocking PUSH
+# waits, noblock PUSH overflows), 'flood' overflows TX.
 HOST_MODES = {"normal": (0.15, 0.15), "starve": (0.0, 0.3), "stuck": (0.3, 0.0),
               "flood": (0.7, 0.7)}
 
@@ -412,8 +412,8 @@ def random_host(scale=1.0, p_clear=0.01):
 
 
 def random_pins(rng, prev):
-    """Cogu clock pinler sabit kalir, bazen birkac bit degisir: WAIT'ler hem
-    beklesin hem gecsin."""
+    """On most clocks the pins stay constant, sometimes a few bits change: so the WAITs both
+    wait and pass."""
     if rng.random() < 0.3:
         return prev ^ rng.getrandbits(16) & rng.getrandbits(16)
     return prev
@@ -429,8 +429,8 @@ async def start(dut):
 
 
 def imem_target(ls):
-    """Calisirken yazilacak adres: cogu zaman bir SM'in pc'si, pc + 1'i ya da wrap_bottom'u
-    (isa.md 3.2'nin kose durumlari), bazen rastgele."""
+    """Address to write while running: mostly the pc of an SM, pc + 1 or wrap_bottom
+    (the corner cases of isa.md 3.2), sometimes random."""
     rng = ls.rng
     sm = rng.choice(ls.iss)
     return rng.choice([sm.pc, sm.pc, (sm.pc + 1) % IMEM_WORDS, sm.execctrl.wrap_bottom,
@@ -438,9 +438,9 @@ def imem_target(ls):
 
 
 async def run_session(ls, cycles, host, toggle=0.002, p_imem=0.0):
-    """cycles clock boyunca rastgele pinler ve host trafigi; arada bir SM kapatilip
-    yeni config ile acilir (config yalnizca kapaliyken yazilir). p_imem: clock basina
-    calisirken IMEM_WRITE olasiligi."""
+    """Random pins and host traffic for cycles clocks; once in a while an SM is disabled and
+    enabled with a new config (config is written only while disabled). p_imem: probability
+    of IMEM_WRITE per clock while running."""
     rng = ls.rng
     pins = rng.getrandbits(16)
     for _ in range(cycles):
@@ -462,7 +462,7 @@ async def run_session(ls, cycles, host, toggle=0.002, p_imem=0.0):
         await ls.clock(pins, host, imem)
 
 
-# Rastgele programlarda olusmasi gereken durumlar (isa.md 3-7)
+# Situations that must occur in random programs (isa.md 3-7)
 REQUIRED = ["jmp taken", "jmp not taken", "wait", "in", "out", "pull", "push", "set",
             "in cnt", "reserved", "stall wait", "stall pull", "stall push",
             "push block, RX full: stall", "push noblock, RX full",
@@ -475,13 +475,13 @@ REQUIRED = ["jmp taken", "jmp not taken", "wait", "in", "out", "pull", "push", "
 
 
 # ======================================================================
-# Testler
+# Tests
 # ======================================================================
 @cocotb.test()
 async def test_random_programs(dut):
-    """64 rastgele kelime (rand_word: rezerve encoding'ler dahil), her SM'e rastgele
-    CLKDIV/PINCTRL/EXECCTRL, rastgele pinler ve host trafigi; SM'ler calisirken
-    IMEM_WRITE (isa.md 3.2: bulunulan adres, gecilen adres)."""
+    """64 random words (rand_word: including reserved encodings), random
+    CLKDIV/PINCTRL/EXECCTRL for each SM, random pins and host traffic; IMEM_WRITE while the
+    SMs run (isa.md 3.2: the current address, the address passed)."""
     ls = await start(dut)
     runs, cycles = env_int("LOCKSTEP_RUNS", 12), env_int("LOCKSTEP_CYCLES", 3000)
     for run in range(runs):
@@ -489,22 +489,22 @@ async def test_random_programs(dut):
         await ls.load_imem([rand_word(ls.rng) for _ in range(IMEM_WORDS)])
         for i in range(NSM):
             ls.configure(i, rand_clkdiv(ls.rng), rand_pinctrl(ls.rng), rand_execctrl(ls.rng))
-        # SM'ler kapaliyken birkac clock: pc <- start_addr, instr_q dolar
+        # a few clocks while the SMs are disabled: pc <- start_addr, instr_q fills
         for _ in range(3):
             await ls.clock(0, lambda i, l: (False, False, False, False))
         for i in range(NSM):
             ls.set_enable(i, ls.rng.random() < 0.9)
         await run_session(ls, cycles, random_host(), p_imem=0.02)
-        dut._log.info(f"run {run}: {cycles} clock, fark yok")
+        dut._log.info(f"run {run}: {cycles} clock, no difference")
     ls.check_coverage(REQUIRED)
 
 
 @cocotb.test()
 async def test_example_programs(dut):
-    """tools/programs/ altindaki programlar: her kosuda imem'e sigan rastgele bir secim,
-    her biri kendi base adresinde (relocation), kendi entry ve EXECCTRL degeriyle
-    (side-set'li programlarda rastgele side_base; release_on_disable rastgele).
-    Pinler ve host trafigi rastgele: cihaz yok, sadece RTL ile ISS ayni mi."""
+    """The programs under tools/programs/: in every run a random selection that fits in imem,
+    each at its own base address (relocation), with its own entry and EXECCTRL value
+    (random side_base for programs with side-set; random release_on_disable).
+    Pins and host traffic random: no device, only whether the RTL and the ISS agree."""
     ls = await start(dut)
     files = sorted(PROGRAMS.glob("*.haay"))
     runs, cycles = env_int("LOCKSTEP_RUNS", 12), env_int("LOCKSTEP_CYCLES", 3000)
@@ -531,6 +531,6 @@ async def test_example_programs(dut):
         for i in range(NSM):
             ls.set_enable(i, True)
         await run_session(ls, cycles, random_host(scale=2.0), toggle=0)
-        dut._log.info(f"run {run}: {', '.join(n for n, _ in picked)}: fark yok")
+        dut._log.info(f"run {run}: {', '.join(n for n, _ in picked)}: no difference")
     ls.check_coverage(["jmp taken", "jmp not taken", "wait", "in", "out", "pull", "push",
                        "set", "stall wait", "stall pull", "wrap", "delay > 0"])

@@ -19,13 +19,13 @@ Usage:
     emu.send(0, b"Hi")
 """
 
-# Kod yorumlari Turkce (ASCII); kullanicinin gordugu metinler (hata mesajlari) Ingilizce.
+# Code comments and user-visible messages (error messages) are in English.
 
 NSM = 4
 FIFO_DEPTH = 4
 IMEM_WORDS = 64
 
-# Komutlar (docs/info.md, Host interface)
+# Commands (docs/info.md, Host interface)
 CMD_IMEM_WRITE = 0x01
 CMD_REG_WRITE = 0x02
 CMD_REG_READ = 0x03
@@ -50,7 +50,7 @@ def REG_EXECCTRL(n):
     return 0x18 + n
 
 
-# STATUS alanlari: SM basina bir bit
+# STATUS fields: one bit per SM
 def tx_full(status, sm):
     return (status >> sm) & 1
 
@@ -75,7 +75,7 @@ def rx_overflow(status, sm):
     return (status >> (20 + sm)) & 1
 
 
-STATUS_RESET = 0x0000F0F0      # butun FIFO'lar bos
+STATUS_RESET = 0x0000F0F0      # all FIFOs empty
 
 
 class ProtoEmuError(Exception):
@@ -83,7 +83,7 @@ class ProtoEmuError(Exception):
 
 
 # ======================================================================
-# Register degerleri
+# Register values
 # ======================================================================
 def _check(name, value, lo, hi):
     if not lo <= value <= hi:
@@ -91,20 +91,20 @@ def _check(name, value, lo, hi):
 
 
 def clkdiv(integer, frac=0):
-    """SMn_CLKDIV: tick periyodu integer + frac/256 clock (isa.md 9.3)."""
+    """SMn_CLKDIV: tick period of integer + frac/256 clocks (isa.md 9.3)."""
     _check("clkdiv integer", integer, 1, 0xFFFF)
     _check("clkdiv frac", frac, 0, 0xFF)
     return (integer << 16) | (frac << 8)
 
 
 def clkdiv_for(clk_hz, tick_hz, up=False):
-    """tick_hz'e en yakin CLKDIV (1/256 clock adim). Ornek: UART TX 8 tick/bit ->
+    """The CLKDIV closest to tick_hz (1/256 clock steps). Example: UART TX 8 ticks/bit ->
     clkdiv_for(40_000_000, 8 * 115200) = 43 + 103/256.
-    up=True: tick hizi tick_hz'i asmasin diye yukari yuvarlar (I2C gibi ust sinirli
-    protokoller: 400 kHz'de en yakin deger frekansi sinirin biraz ustune cikarir)."""
+    up=True: rounds up so the tick rate does not exceed tick_hz (for protocols with an upper limit
+    such as I2C: at 400 kHz the closest value could put the frequency slightly over the limit)."""
     if tick_hz <= 0 or tick_hz > clk_hz:
         raise ValueError("tick rate must be in (0, clk_hz], got %r" % (tick_hz,))
-    # tamsayi aritmetigi: 256 * clk / tick, en yakina yuvarla
+    # integer arithmetic: 256 * clk / tick, round to nearest
     if up:
         q = (256 * clk_hz + tick_hz - 1) // tick_hz
     else:
@@ -117,7 +117,7 @@ def clkdiv_for(clk_hz, tick_hz, up=False):
 
 def pinctrl(out_base=0, out_count=0, set_base=0, set_count=0, out_shiftdir=0,
             start_addr=0, in_base=0, jmp_pin=0, in_shiftdir=0):
-    """SMn_PINCTRL (isa.md 9.4). Varsayilan: hicbir pin grubu yok (out_count = set_count = 0)."""
+    """SMn_PINCTRL (isa.md 9.4). Default: no pin groups (out_count = set_count = 0)."""
     _check("out_base", out_base, 0, 15)
     _check("out_count", out_count, 0, 16)
     _check("set_base", set_base, 0, 15)
@@ -136,8 +136,8 @@ EXECCTRL_RELEASE_ON_DISABLE = 1 << 21
 
 
 def execctrl(program, side_base=0, release_on_disable=False):
-    """SMn_EXECCTRL: wrap ve side-set alanlari programin modulunden (asm.py -f module),
-    side-set pinlerinin yeri (side_base) host'ta secilir (isa.md 9.6)."""
+    """SMn_EXECCTRL: the wrap and side-set fields come from the program's module (asm.py -f
+    module), the location of the side-set pins (side_base) is chosen on the host (isa.md 9.6)."""
     _check("side_base", side_base, 0, 15)
     word = program.EXECCTRL
     shift = getattr(program, "EXECCTRL_SIDE_BASE_SHIFT", None)
@@ -164,7 +164,7 @@ def _word(b, i):
 class ProtoEmu:
     def __init__(self, transport, max_polls=100000):
         self.transport = transport
-        self.max_polls = max_polls       # send/receive: STATUS okuma siniri
+        self.max_polls = max_polls       # send/receive: limit on STATUS reads
 
     def _xfer(self, data):
         rx = self.transport.xfer(bytes(data))
@@ -173,7 +173,7 @@ class ProtoEmu:
                                 % (len(rx), len(data)))
         return rx
 
-    # --- frame'ler (docs/info.md tablosu, birebir) ---
+    # --- frames (docs/info.md table, one to one) ---
     def imem_write(self, addr, words):
         _check("address", addr, 0, IMEM_WORDS - 1)
         if addr + len(words) > IMEM_WORDS:
@@ -205,7 +205,7 @@ class ProtoEmu:
         self._xfer(data)
 
     def rx_read(self, sm, n=1):
-        """RX FIFO'dan n word. FIFO'da olandan fazlasi 0 doner: once STATUS'a bakin."""
+        """n words from the RX FIFO. More than what is in the FIFO returns 0: check STATUS first."""
         _check("sm", sm, 0, NSM - 1)
         rx = self._xfer(bytes((CMD_RX_READ | sm,)) + bytes(4 * n))
         return [_word(rx, 1 + 4 * i) for i in range(n)]
@@ -213,22 +213,22 @@ class ProtoEmu:
     def status(self):
         return self.reg_read(REG_STATUS)
 
-    # --- kurulum ---
+    # --- setup ---
     def check_link(self):
-        """Reset sonrasi: STATUS butun FIFO'lar bos olmali (docs/info.md, How to test)."""
+        """After reset: STATUS must show all FIFOs empty (docs/info.md, How to test)."""
         st = self.status()
         if st != STATUS_RESET:
             raise ProtoEmuError("STATUS is 0x%08X, expected 0x%08X after reset: check the "
                                 "SPI wiring and the chip reset" % (st, STATUS_RESET))
 
     def load(self, program):
-        """Programi modulun BASE adresine yukler (asm.py -f module). Adresler programin
-        icinde mutlak oldugu icin baska bir adrese tasinamaz."""
+        """Loads the program at the BASE address of the module (asm.py -f module). Addresses are
+        absolute inside the program, so it cannot be moved to another address."""
         self.imem_write(program.BASE, program.WORDS)
         return program.BASE
 
     def configure(self, sm, clkdiv_value, pinctrl_value, execctrl_value=0):
-        """CLKDIV, PINCTRL, EXECCTRL: sadece SM kapaliyken (isa.md 9.5)."""
+        """CLKDIV, PINCTRL, EXECCTRL: only while the SM is disabled (isa.md 9.5)."""
         _check("sm", sm, 0, NSM - 1)
         if (self.reg_read(REG_CTRL) >> sm) & 1:
             raise ProtoEmuError("SM %d is running: stop it before configure()" % sm)
@@ -245,20 +245,21 @@ class ProtoEmu:
         self.reg_write(REG_CTRL, (ctrl | mask) if on else (ctrl & ~mask & 0xF))
 
     def start(self, *sms):
-        """SM'leri ayni REG_WRITE ile baslatir (ayni clock'ta)."""
+        """Starts the SMs with the same REG_WRITE (on the same clock)."""
         self._ctrl(sms, True)
 
     def stop(self, *sms):
         self._ctrl(sms, False)
 
     def clear_overflow(self, sm):
-        """TX ve RX overflow bitleri: 1 yazilarak temizlenir."""
+        """TX and RX overflow bits: cleared by writing 1."""
         self.reg_write(REG_STATUS, (1 << (8 + sm)) | (1 << (20 + sm)))
 
-    # --- akis kontrolu ---
+    # --- flow control ---
     def send(self, sm, data, words=False):
-        """data'yi TX FIFO'ya, FIFO tasmadan: bos FIFO'ya 4, dolu olmayana 1 oge.
-        words=False: her byte bir word (TX_BYTES); True: 32 bit word'ler (TX_WORDS)."""
+        """data into the TX FIFO without overflowing it: 4 items to an empty FIFO, 1 to a
+        non-full one. words=False: each byte is one word (TX_BYTES); True: 32-bit words
+        (TX_WORDS)."""
         items = list(data)
         i, polls = 0, 0
         while i < len(items):
@@ -282,15 +283,15 @@ class ProtoEmu:
             i += len(chunk)
 
     def transfer(self, sm, data, n_rx, words=True):
-        """Gonder ve al, ic ice: 'push block' kullanan programlar icin (SPI, I2C).
-        Boyle bir SM, RX FIFO doluyken durur ve TX'ten yeni kelime almaz; send() ile
-        hepsini gonderip sonra receive() ile okumak 4 sonuctan sonra kilitlenir.
-        Her STATUS okumasindan sonra once RX okunur (dolu FIFO'dan 4, bos olmayandan 1),
-        sonra TX'e yazilir (bos FIFO'ya 4, dolu olmayana 1). Ikisi de ayni STATUS'a
-        gore guvenli: RX sadece dolabilir, TX sadece bosalabilir.
-        data: words=True ise 32 bit word'ler (TX_WORDS), False ise byte'lar (TX_BYTES).
-        n_rx: okunacak word sayisi (ornek: SPI'da init word'u cevap uretmez).
-        max_polls: art arda hicbir sey yapilamayan STATUS okumasi siniri."""
+        """Send and receive, interleaved: for programs that use 'push block' (SPI, I2C).
+        Such an SM stalls while the RX FIFO is full and takes no new word from TX; sending
+        everything with send() and then reading with receive() would deadlock after 4 results.
+        After every STATUS read, RX is read first (4 from a full FIFO, 1 from a non-empty one),
+        then TX is written (4 to an empty FIFO, 1 to a non-full one). Both are safe against the
+        same STATUS: RX can only fill up, TX can only drain.
+        data: 32-bit words (TX_WORDS) if words=True, bytes (TX_BYTES) if False.
+        n_rx: number of words to read (example: in SPI the init word produces no response).
+        max_polls: limit on consecutive STATUS reads where nothing could be done."""
         items = list(data)
         out, i, idle = [], 0, 0
         while i < len(items) or len(out) < n_rx:
@@ -325,8 +326,8 @@ class ProtoEmu:
         return out
 
     def receive(self, sm, n):
-        """RX FIFO'dan n word: dolu FIFO'dan 4, bos olmayandan 1. RX overflow (kayip word)
-        hata verir."""
+        """n words from the RX FIFO: 4 from a full FIFO, 1 from a non-empty one. RX overflow (lost
+        word) raises an error."""
         out, polls = [], 0
         while len(out) < n:
             st = self.status()

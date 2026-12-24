@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""can_tx.haay, ISS uzerinde: frame'ler CAN modeliyle cozulur ve denetlenir."""
+"""can_tx.haay, on the ISS: the frames are decoded and checked with the CAN model."""
 
 import pathlib
 import sys
@@ -32,11 +32,12 @@ class Run:
             st.tx_push(self.tx.pop(0))
 
     def push(self, bits):
-        """Hazir bit dizisini word'lere bolup TX FIFO'ya verir, son bit cikana kadar kosar."""
+        """Splits the finished bit sequence into words, gives them to the TX FIFO, runs until the
+        last bit is out."""
         self.tx = can.words(bits)
         self.board.run_until(lambda: not self.tx and self.board.sm.state.tx_level == 0,
                              limit=100 * (len(bits) + 10) * 10)
-        for _ in range(100 * 10):                  # son word'un bitlerini bitir
+        for _ in range(100 * 10):                  # finish the bits of the last word
             self.board.step()
 
     def send(self, ident, data, ack=1):
@@ -47,7 +48,7 @@ class Run:
 @pytest.mark.parametrize("ident, data", [
     (0x123, b"\x55"), (0x7FF, b""), (0x000, b"\x00" * 8), (0x555, b"\xFF" * 8),
     (0x1A2, bytes(range(8))), (0x0F0, b"\x80\x01"),
-    (0x017, b""),        # CRC'nin son 5 biti 1: CRC'den sonra dominant stuff biti gelir
+    (0x017, b""),        # the last 5 bits of the CRC are 1: a dominant stuff bit follows the CRC
 ])
 def test_frames_decode(ident, data):
     run = Run()
@@ -56,9 +57,9 @@ def test_frames_decode(ident, data):
 
 
 def test_two_frames_back_to_back():
-    """Iki frame tek bit akisinda, intermission'dan hemen sonra SOF (reset yok, bosluk yok).
-    Ilk model tum kenarlari denetler, yani bit suresi frame siniri boyunca da sabit; ikinci
-    frame, ikinci SOF'tan itibaren ayri bir modelle cozulur."""
+    """Two frames in a single bit stream, SOF right after the intermission (no reset, no gap). The
+    first model checks all edges, i.e. the bit time is constant across the frame boundary too; the
+    second frame, from the second SOF on, is decoded with a separate model."""
     run = Run()
     first = can.build_frame(0x100, b"\xA5")
     second = can.build_frame(0x101, b"\x5A")
@@ -75,7 +76,8 @@ def test_two_frames_back_to_back():
 
 
 def test_bit_rate_is_500k():
-    """CLKDIV 10, 40 MHz: SOF'tan sonraki ilk kenar bit suresinin tam kati (80 clock)."""
+    """CLKDIV 10, 40 MHz: the first edge after SOF is an exact multiple of the bit time (80
+    clocks)."""
     run = Run()
     run.send(0x123, b"\x55")
     t = [e for e, _ in run.bus.edges[1:]]
@@ -92,15 +94,15 @@ def test_model_catches_errors():
 
 
 def test_crc15_check_value():
-    """Yayinlanmis referans: CRC-15/CAN katalog degeri (reveng), "123456789" MSB first -> 0x059E."""
+    """Published reference: CRC-15/CAN catalogue value (reveng), "123456789" MSB first -> 0x059E."""
     bits = [(c >> i) & 1 for c in b"123456789" for i in range(7, -1, -1)]
     assert can.crc15(bits) == 0x059E
 
 
 def test_model_stuff_bit_after_crc():
-    """CRC'nin son 5 biti ayni olunca CRC'den sonra bir stuff biti gelir. Model onu atlamali:
-    0x017'de stuff biti dominant (eski model bunu CRC delimiter sanip hata veriyordu), 0x009'da
-    recessive. Sadece model, ISS yok."""
+    """When the last 5 bits of the CRC are equal a stuff bit follows the CRC. The model must skip
+    it: at 0x017 the stuff bit is dominant (the old model took it for the CRC delimiter and gave an
+    error), at 0x009 recessive. Model only, no ISS."""
     for ident in (0x017, 0x009):
         bits = can.build_frame(ident, b"")
         bus = can.CanBus()

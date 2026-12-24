@@ -1,39 +1,39 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-jtag.py - JTAG target modeli (IEEE 1149.1 TAP) ve host tarafi yardimcilari.
+jtag.py - JTAG target model (IEEE 1149.1 TAP) and host-side helpers.
 
-ISS testleri (tools/tests/test_jtag.py) bu dosyayi kullanir; RTL core ve system testleri
-de ayni modeli kullanacak. Model zamanla ilerler: her ornekte TCK, TMS ve TDI'nin
-seviyesini alir, TDO'nun seviyesini dondurur.
+ISS tests (tools/tests/test_jtag.py) use this file; the RTL core and system tests
+will use the same model. The model advances in time: at each sample it takes the level of
+TCK, TMS and TDI, and returns the level of TDO.
 
     tap = JtagTap(idcode=0x1BEEF0DD, ir_len=4)
     tdo = tap.step(t_ns, tck, tms, tdi)
-    tap.errors                      # zamanlama ve protokol ihlalleri
-    tap.state                       # TAP durumu ("RTI", "SHIFT_DR", ...)
+    tap.errors                      # timing and protocol violations
+    tap.state                       # TAP state ("RTI", "SHIFT_DR", ...)
 
     chain = JtagChain([tap0, tap1])  # TDI -> tap0 -> tap1 -> TDO
 
-TAP (IEEE 1149.1-2013, bolum 6):
-  - 16 durum; TMS her yukselen kenarda okunur. TMS = 1 ile 5 clock her durumdan
-    Test-Logic-Reset'e goturur.
-  - Shift-IR / Shift-DR'da TDI yukselen kenarda kaydirilir (LSB once), TDO dusen kenarda
-    degisir: shift durumunda yazicinin LSB'si, digerlerinde TDO kullanilmaz (model 1
-    birakir, gercek cipte yuksek empedans).
-  - Capture-IR, IR'nin iki LSB'sine 01 yukler (standardin sarti); Update-IR yeni
-    instruction'i gecerli yapar. Test-Logic-Reset'te instruction IDCODE.
-Instruction'lar (ir_len bitlik): IDCODE = 1, USER = 2 (yazilip okunan user_len bitlik
-register), BYPASS = hepsi 1 (1 bit, Capture-DR'da 0). Taninmayan kodlar BYPASS gibi
-davranir (standart boyle ister).
+TAP (IEEE 1149.1-2013, section 6):
+  - 16 states; TMS is read on every rising edge. 5 clocks with TMS = 1 lead to
+    Test-Logic-Reset from any state.
+  - In Shift-IR / Shift-DR, TDI is shifted in on the rising edge (LSB first), TDO changes on
+    the falling edge: in a shift state the LSB of the register, otherwise TDO is not used
+    (the model leaves 1, on a real chip high impedance).
+  - Capture-IR loads 01 into the two LSBs of IR (a requirement of the standard); Update-IR
+    makes the new instruction current. In Test-Logic-Reset the instruction is IDCODE.
+Instructions (ir_len bits): IDCODE = 1, USER = 2 (a user_len-bit register that can be
+written and read), BYPASS = all 1 (1 bit, 0 in Capture-DR). Unrecognized codes behave
+like BYPASS (the standard requires this).
 
-Zamanlama denetimi (ns): TMS ve TDI yukselen kenardan en az t_setup once ve en az t_hold
-sonra sabit olmali; TCK yuksek ve dusuk sureleri en az t_high / t_low. TDO, dusen
-kenardan t_v sonra degisir (cikis gecikmesi; testler bunu buyutup host'un toleransini
-olcer).
+Timing check (ns): TMS and TDI must be stable at least t_setup before and at least t_hold
+after the rising edge; TCK high and low times at least t_high / t_low. TDO changes t_v
+after the falling edge (output delay; the tests increase it to measure the host's
+tolerance).
 """
 
 IDCODE, USER = 0b0001, 0b0010
 
-# (durum, TMS) -> sonraki durum
+# (state, TMS) -> next state
 NEXT = {
     "TLR": ("RTI", "TLR"),
     "RTI": ("RTI", "SEL_DR"),
@@ -63,18 +63,18 @@ class JtagTap:
         self.t_v, self.t_setup, self.t_hold = t_v, t_setup, t_hold
         self.t_high, self.t_low = t_high, t_low
         self.state = "TLR"
-        self.ir = IDCODE                    # gecerli instruction
-        self.user = 0                       # USER register'inin guncel degeri
-        self.updates = []                   # (instruction, deger) her Update-DR'da
+        self.ir = IDCODE                    # current instruction
+        self.user = 0                       # current value of the USER register
+        self.updates = []                   # (instruction, value) at every Update-DR
         self.errors = []
         self.tdo = 1
-        self._shift = 0                     # shift register (IR ya da DR)
+        self._shift = 0                     # shift register (IR or DR)
         self._shift_len = 0
         self._tck = 0
         self._tms = self._tdi = None
-        self._last_change = 0.0             # TMS/TDI'nin son degistigi zaman
+        self._last_change = 0.0             # time TMS/TDI last changed
         self._last_rise = self._last_fall = None
-        self._tdo_next = None               # (zaman, deger): dusen kenardan t_v sonra
+        self._tdo_next = None               # (time, value): t_v after the falling edge
 
     # ------------------------------------------------------------------
     def bypass(self):
@@ -122,8 +122,8 @@ class JtagTap:
             self._shift = {IDCODE: self.idcode, USER: self.user}.get(self.ir, 0)
         nxt = NEXT[st][tms]
         self.state = nxt
-        # Update'in etkisi duruma girilen kenarda (standartta Update durumundaki dusen
-        # kenar; TDO'dan gozlenebilir bir fark yok)
+        # The effect of Update is on the edge the state is entered (in the standard, the falling
+        # edge in the Update state; no observable difference on TDO)
         if nxt == "UPD_IR":
             self.ir = self._shift & self.bypass()
         elif nxt == "UPD_DR":
@@ -145,8 +145,8 @@ class JtagTap:
 
 
 class JtagChain:
-    """TAP'ler seri: TDI -> taps[0] -> taps[1] -> ... -> TDO. Her TAP bir onceki TAP'in
-    TDO'sunu (bu ornekten onceki degeri) TDI olarak gorur."""
+    """TAPs in series: TDI -> taps[0] -> taps[1] -> ... -> TDO. Each TAP sees the TDO of the
+    previous TAP (its value before this sample) as TDI."""
 
     def __init__(self, taps):
         self.taps = list(taps)
@@ -165,12 +165,12 @@ class JtagChain:
 
 
 # ======================================================================
-# Host tarafi: TMS/TDI dizisi kurma, host word'lerine paketleme, TDO'yu cozme
+# Host side: building the TMS/TDI sequence, packing into host words, decoding TDO
 # ======================================================================
 class JtagSeq:
-    """TCK cycle'lari listesi: (tms, tdi). Durum takibi icin TAP'in nerede oldugunu bilir
-    (Test-Logic-Reset'ten baslar). shift_ir / shift_dr okunacak TDO bitlerinin cycle
-    indekslerini dondurur."""
+    """List of TCK cycles: (tms, tdi). It knows where the TAP is for state tracking
+    (starts from Test-Logic-Reset). shift_ir / shift_dr return the cycle indexes of the TDO
+    bits to be read."""
 
     def __init__(self):
         self.cycles = []
@@ -181,7 +181,7 @@ class JtagSeq:
         self.state = NEXT[self.state][tms]
 
     def reset(self):
-        """5 x TMS = 1: her durumdan Test-Logic-Reset; sonra Run-Test/Idle."""
+        """5 x TMS = 1: Test-Logic-Reset from any state; then Run-Test/Idle."""
         for _ in range(5):
             self._clock(1)
         self._clock(0)
@@ -199,7 +199,7 @@ class JtagSeq:
             self._clock(tms)
         first = len(self.cycles)
         for i in range(n):
-            self._clock(1 if i == n - 1 else 0, (value >> i) & 1)  # son bit: Exit1
+            self._clock(1 if i == n - 1 else 0, (value >> i) & 1)  # last bit: Exit1
         self._clock(1)                                             # Update
         self._clock(0)                                             # Run-Test/Idle
         return list(range(first, first + n))
@@ -212,7 +212,7 @@ class JtagSeq:
 
 
 def pack_words(cycles, pad_tms=0):
-    """16 cycle'lik host word'leri; eksik kalan son word pad_tms ile doldurulur."""
+    """Host words of 16 cycles; the incomplete last word is filled with pad_tms."""
     cycles = list(cycles)
     while len(cycles) % 16:
         cycles.append((pad_tms, 0))
@@ -226,10 +226,10 @@ def pack_words(cycles, pad_tms=0):
 
 
 def tdo_bits(rx_words):
-    """RX word'leri -> her cycle'in TDO biti (cycle i: word i // 16, bit 16 + i % 16)."""
+    """RX words -> TDO bit of each cycle (cycle i: word i // 16, bit 16 + i % 16)."""
     return [(w >> (16 + i)) & 1 for w in rx_words for i in range(16)]
 
 
 def bits_value(tdo, idx):
-    """Cycle indekslerindeki TDO bitlerinden deger (LSB once)."""
+    """Value from the TDO bits at the cycle indexes (LSB first)."""
     return sum(tdo[c] << i for i, c in enumerate(idx))

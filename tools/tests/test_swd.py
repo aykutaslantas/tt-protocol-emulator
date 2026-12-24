@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-swd.haay, ISS uzerinde (cip seviyesi gecikmelerle), SWD target modeline karsi.
+swd.haay, on the ISS (with chip-level delays), against the SWD target model.
 
-Target modeli ve host yardimcilari: test/common/models/swd.py. Model kurallara uymayan her
-seyi errors'a yazar (contention, setup/hold, SWCLK sureleri, request ve parity).
+Target model and host helpers: test/common/models/swd.py. The model writes everything that breaks
+the rules to errors (contention, setup/hold, SWCLK times, request and parity).
 """
 
 import pathlib
@@ -26,8 +26,8 @@ DPIDR = 0x2BA01477
 
 
 class Host:
-    """Host: komut word'lerini TX FIFO'ya verir, her word icin bir RX word okur. Target
-    pad'lere baglidir."""
+    """Host: gives the command words to the TX FIFO, reads one RX word per word. The target
+    is attached to the pads."""
 
     def __init__(self, target, div=1):
         self.target = target
@@ -54,13 +54,13 @@ class Host:
             self.rx.append(word)
 
     def send(self, words):
-        """Komutlari kostur; her komutun RX word'unu dondurur."""
+        """Run the commands; returns the RX word of each command."""
         self.tx += words
         n = len(self.rx) + len(words)
         self.board.run_until(lambda: len(self.rx) == n, limit=self.limit * len(words))
         return self.rx[-len(words):]
 
-    # --- islemler ---
+    # --- operations ---
     def connect(self, words=None):
         self.send(words or swd.line_reset())
         return self.read(0, swd.DP_IDCODE)
@@ -69,7 +69,7 @@ class Host:
         return swd.sample(self.send(swd.header(apndp, rnw, addr))[2], 3)
 
     def read(self, apndp, addr):
-        """(ack, deger ya da None). Veri fazi sadece ACK OK ise."""
+        """(ack, value or None). The data phase only if ACK is OK."""
         ack = self.header(apndp, 1, addr)
         if ack != swd.ACK_OK:
             self.send([swd.release(1)])                     # turnaround
@@ -98,7 +98,7 @@ def test_dpidr_after_line_reset(div):
 
 
 def test_jtag_to_swd_switch():
-    """JTAG modundaki target secme dizisinden once cevap vermez (pull-up: ACK 111)."""
+    """The target does not answer before the select sequence from JTAG mode (pull-up: ACK 111)."""
     target = swd.SwdTarget(DPIDR, require_switch=True)
     host = Host(target)
     assert host.connect() == (0b111, None)
@@ -118,7 +118,7 @@ def test_dp_write_read(value):
 
 
 def test_ap_access_is_posted():
-    """AP okumasi bir onceki degeri dondurur; sonuncusu RDBUFF'ta."""
+    """An AP read returns the previous value; the last one is in RDBUFF."""
     target = swd.SwdTarget(DPIDR)
     host = Host(target)
     host.connect()
@@ -153,7 +153,7 @@ def test_fault_until_abort():
 
 
 def test_clock_timing():
-    """CLKDIV 1: komut icinde SWCLK periyodu 8 clock (5 MHz), yuksek 3 clock."""
+    """CLKDIV 1: SWCLK period 8 clocks (5 MHz) within a command, high 3 clocks."""
     target = swd.SwdTarget(DPIDR, t_setup=75, t_hold=75, t_high=75, t_low=125)
     host = Host(target)
     assert host.connect() == (swd.ACK_OK, DPIDR)
@@ -166,8 +166,8 @@ def test_clock_timing():
 
 @pytest.mark.parametrize("div, t_v", [(1, 75.0), (2, 250.0), (8, 1300.0)])
 def test_target_output_delay_tolerance(div, t_v):
-    """Target SWDIO'yu yukselen kenardan en gec t_v sonra surerse okuma dogrudur; bir clock
-    fazlasinda degildir (sinirin kendisi olculuyor)."""
+    """If the target drives SWDIO at most t_v after the rising edge the read is correct; with one
+    clock more it is not (the limit itself is measured)."""
     for delay, good in ((t_v, True), (t_v + NS_PER_CLOCK, False)):
         host = Host(swd.SwdTarget(DPIDR, t_v=delay), div)
         host.send(swd.line_reset())
@@ -176,10 +176,10 @@ def test_target_output_delay_tolerance(div, t_v):
 
 
 def test_no_sample_lost_when_host_reads_late():
-    """Host cevaplari okumadan 8 komut gonderir: RX FIFO dolunca SM bekler (push block),
-    hicbir ornek kaybolmaz."""
+    """The host sends 8 commands without reading the replies: when the RX FIFO is full the SM waits
+    (push block), no sample is lost."""
     board = Board("swd.haay", clkdiv(1), dict(PINS))
-    words = [swd.release(n) for n in range(1, 9)]   # her komutun cevabi farkli
+    words = [swd.release(n) for n in range(1, 9)]   # the reply of each command is different
     rx = []
     for cycle in range(3000):
         if words and board.sm.state.tx_level < 4:
@@ -189,18 +189,18 @@ def test_no_sample_lost_when_host_reads_late():
             w = board.sm.rx_pop()
             if w is not None:
                 rx.append(swd.sample(w, len(rx) + 1))
-    assert rx == [(1 << n) - 1 for n in range(1, 9)]     # pull-up: hep 1
+    assert rx == [(1 << n) - 1 for n in range(1, 9)]     # pull-up: always 1
 
 
 def test_model_reports_bad_parity_and_contention():
-    """Model gercekten hata yaziyor: yanlis yazma parity'si ve target surerken host'un da
-    surmesi."""
+    """The model really writes errors: a wrong write parity and the host driving while the
+    target drives."""
     target = swd.SwdTarget(DPIDR)
     host = Host(target)
     host.connect()
     assert host.header(0, 0, swd.DP_SELECT) == swd.ACK_OK
     words = swd.write_data(1)
-    words[2] ^= 1 << (6 + 16)                   # parity biti
+    words[2] ^= 1 << (6 + 16)                   # parity bit
     host.send(words)
     assert any("parity" in text for _, text in target.errors), target.errors
 
@@ -208,5 +208,5 @@ def test_model_reports_bad_parity_and_contention():
     host = Host(target)
     host.connect()
     host.header(0, 1, swd.DP_IDCODE)
-    host.send([swd.drive(0, 4)])                # veri fazinda host da suruyor
+    host.send([swd.drive(0, 4)])                # the host drives in the data phase too
     assert any("same time" in text for _, text in target.errors), target.errors

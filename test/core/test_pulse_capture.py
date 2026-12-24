@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """
-pulse_capture testleri (core seviyesinde): ortak cycle sayaciyla kenar zaman damgasi.
+pulse_capture tests (core level): edge timestamps with the shared cycle counter.
 
-Program: tools/programs/pulse_capture.haay (assembler ile derlenir). Kaynak ve cozucu:
-test/common/models/pulse.py (ayni dosya ISS testlerinde de kullaniliyor).
-Clock 40 MHz. Core'un girisleri senkronize gelir (senkronizer project.v'de), bu yuzden
-bir kenar, surulmesinden 1 clock sonra IN ile okunur.
+Program: tools/programs/pulse_capture.haay (compiled with the assembler). Source and decoder:
+test/common/models/pulse.py (the same file is also used in the ISS tests).
+Clock 40 MHz. The core's inputs arrive synchronized (the synchronizer is in project.v), so
+an edge is read with IN 1 clock after it is driven.
 """
 
 import os
@@ -30,15 +30,15 @@ CLK_PS = 25000                                                # 40 MHz
 
 
 def pulse_pinctrl(pin):
-    """in_base = giris pini, in_shiftdir = 1 (pulse_capture.haay basligi)."""
+    """in_base = input pin, in_shiftdir = 1 (header of pulse_capture.haay)."""
     return pack_pinctrl_v1(out_count=0, set_count=0, in_base=pin, in_shiftdir=1)
 
 
 async def start(dut, pins, clkdiv=1, cnt0=None):
-    """cnt0: sayaci bu degere ayarla (sarmayi ve ust biti test icin)."""
+    """cnt0: set the counter to this value (to test wrapping and the top bit)."""
     await setup(dut, CLK_PS, "ps")
     if cnt0 is not None:
-        dut.cycle_cnt.value = cnt0           # dusen kenarda: sonraki yukselen kenarda gecerli
+        dut.cycle_cnt.value = cnt0           # on the falling edge: valid on the next rising edge
     await load_program(dut, PROG.words)
     pinctrls = [pulse_pinctrl(pins[i]) if i < len(pins) else 0 for i in range(NSM)]
     dut.cfg_execctrl.value = sum(PROG.execctrl << (32 * i) for i in range(len(pins)))
@@ -47,8 +47,8 @@ async def start(dut, pins, clkdiv=1, cnt0=None):
 
 
 async def drive(dut, sources, clocks):
-    """Her dusen kenarda kaynaklarin seviyesini pins_in'e yazar. Her kaynagin her kenari
-    icin o an core'un sayacini kaydeder: {pin: [(clock, seviye, sayac), ...]}."""
+    """On every falling edge writes the source levels to pins_in. For every edge of every source
+    records the core's counter at that moment: {pin: [(clock, level, counter), ...]}."""
     seen = {pin: [] for pin in sources}
     prev = {pin: 0 for pin in sources}
     for clock in range(clocks):
@@ -65,8 +65,8 @@ async def drive(dut, sources, clocks):
 
 
 async def collect(dut, sms, out):
-    """Host: her clock bos olmayan RX FIFO'lardan birinden bir word okur (core'da tek pop
-    bus'i, SM basina bir bit)."""
+    """Host: every clock reads one word from one of the non-empty RX FIFOs (the core has a single
+    pop bus, one bit per SM)."""
     while True:
         empty = int(dut.rx_empty.value)
         pop = 0
@@ -85,9 +85,9 @@ def true_widths(src):
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_pulse_widths(dut):
-    """Rastgele darbeler (yuksek >= 4, dusuk >= 3 clock), en kisalari dahil: her sure tam
-    olculur, her kenarin zamani surulmesinden 1 clock sonraki sayac degeri. Sayac sarmaya
-    yakin baslar: olcum sirasinda 2^24'te sarar."""
+    """Random pulses (high >= 4, low >= 3 clocks), including the shortest: every width is measured
+    exactly, the time of each edge is the counter value 1 clock after it is driven. The counter
+    starts near wrapping: it wraps at 2^24 during the measurement."""
     rng = random.Random(7)
     pulses = [(rng.randint(4, 400), rng.randint(3, 400)) for _ in range(25)] + [(4, 3)] * 3
     src = PulseSource(pulses, start=50)
@@ -101,13 +101,13 @@ async def test_pulse_widths(dut):
     assert [(lvl, (cnt + 1) & CNT_MASK) for _, lvl, cnt in seen[2]] == edges
     assert not (int(dut.rx_overflow.value) & 1)
     times = [t for _, t in edges]
-    assert max(times) > 1 << 23 and any(b < a for a, b in zip(times, times[1:]))  # sardi
+    assert max(times) > 1 << 23 and any(b < a for a, b in zip(times, times[1:]))  # wrapped
 
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_two_sms_one_time_axis(dut):
-    """Iki SM ayni programi farkli pinlerde kosturur; ikinci pin birinciyi 37 clock geriden
-    izler. Ortak sayac sayesinde her kenar cifti tam 37 clock fark verir."""
+    """Two SMs run the same program on different pins; the second pin follows the first 37 clocks
+    behind. Thanks to the shared counter every pair of edges gives exactly a 37 clock difference."""
     delay = 37
     pulses = [(40, 60), (5, 3), (123, 77), (9, 400)]
     a, b = PulseSource(pulses, start=30), PulseSource(pulses, start=30 + delay)
@@ -124,7 +124,7 @@ async def test_two_sms_one_time_axis(dut):
 
 @cocotb.test(timeout_time=5, timeout_unit="ms")
 async def test_clkdiv_resolution(dut):
-    """CLKDIV 5: olculen sureler 5'in kati ve gercekten 5 clock'tan az farkli."""
+    """CLKDIV 5: the measured widths are multiples of 5 and really differ by less than 5 clocks."""
     div = 5
     rng = random.Random(11)
     pulses = [(rng.randint(4 * div, 60 * div), rng.randint(3 * div, 60 * div)) for _ in range(10)]
