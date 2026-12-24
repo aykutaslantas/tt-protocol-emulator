@@ -75,7 +75,7 @@ def test_all_programs_fit_together():
     """Sizes of the example programs (same as the table in docs/assembler.md)."""
     sizes = {p.stem: len(asm.assemble_file(p)) for p in sorted(PROGRAMS.glob("*.haay"))}
     assert sizes == {"can_tx": 7, "cec": 20, "i2c_master": 26, "i2c_master_fast": 26, "i2c_master_v2": 19,
-                     "onewire": 25, "ps2_host": 23, "i2s_tx": 24, "jtag": 12, "pulse_capture": 9, "spdif_tx": 9, "spi_master": 17, "spi_master_v2": 13,
+                     "onewire": 25, "ps2_host": 23, "i2s_tx": 24, "nes_pad": 11, "jtag": 12, "pulse_capture": 9, "spdif_tx": 9, "spi_master": 17, "spi_master_v2": 13,
                      "swd": 11, "spi_mode1": 17, "spi_mode2": 17, "spi_mode3": 17, "uart_sniff": 11,
                      "uart_rx": 13, "uart_rx_wrap": 10, "uart_tx": 11, "uart_tx_wrap": 10,
                      "ws2812": 14, "nec_tx": 9}

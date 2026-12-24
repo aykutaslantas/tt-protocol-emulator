@@ -1,0 +1,34 @@
+; nes_pad.haay - NES controller host: latch the pad and read its 8 buttons. 11 words.
+;
+; One host word (any value) reads the pad once and gives one RX word.
+;
+; Configuration (PINCTRL):
+;   SET group = LATCH, CLK       (set_base = LATCH, CLK = LATCH + 1, set_count = 2)
+;   in_base   = DATA             (in_shiftdir = 0: shift right)
+;   DATA needs a pull-up (the pad drives it; an unplugged port then reads "not pressed").
+;
+; RX word: the 8 levels in [31:24], A in bit 24, then B, Select, Start, Up, Down, Left,
+; Right in bit 31. A pressed button reads 0:  pressed = ~(word >> 24) & 0xFF
+;
+; Timing at CLKDIV 40 (40 MHz: 1 tick = 1 us): LATCH high 12 us, then 6 us before the first
+; sample; CLK idles high, low 6 us, high 6 us (83 kHz). DATA is sampled just before the
+; falling edge; the pad shifts on the rising edge. One read takes about 0.12 ms.
+
+.define IDLE      0b10          ; SET value: [1] = CLK, [0] = LATCH
+.define LATCH_ON  0b11
+.define CLK_LOW   0b00
+
+        set pins, IDLE          ; value first, then the directions
+        set pindirs, 0b11
+.wrap_target
+        pull block              ; one word per read
+        set pins, LATCH_ON [11] ; the pad loads its buttons
+        set pins, IDLE [5]      ; A is on DATA
+        set x, 7
+bit:
+        in pins, 1              ; sample
+        set pins, CLK_LOW [5]
+        set pins, IDLE [3]      ; rising edge: next button
+        jmp x--, bit
+        push block
+.wrap

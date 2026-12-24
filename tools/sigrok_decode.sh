@@ -31,8 +31,14 @@ case "$name" in
         pd="mdio:mdc=mdc:mdio=mdio"
         ann=mdio
         expect="READ:  001C PHYAD: 01 REGAD: 02|READ:  C915 PHYAD: 01 REGAD: 03|WRITE: 01E1 PHYAD: 01 REGAD: 04|READ:  01E1 PHYAD: 01 REGAD: 04" ;;
+    nes)
+        in=test/sigrok_out/nes_system.vcd
+        # CLK idles high, DATA is read on the falling edge; LATCH resets the word
+        pd="spi:clk=clk:miso=data:cs=latch:cpol=1:cpha=0,nes_gamepad"
+        ann=nes_gamepad
+        expect="A|B + Start|East|Select + North + West|No button is pressed" ;;
     *)
-        echo "usage: $0 nec|i2s|spdif|mdio" >&2
+        echo "usage: $0 nec|i2s|spdif|mdio|nes" >&2
         exit 2 ;;
 esac
 mkdir -p docs/trial
