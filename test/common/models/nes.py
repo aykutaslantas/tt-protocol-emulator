@@ -3,13 +3,14 @@
 nes.py - NES standard controller model and the host-side decoding for nes_pad.haay.
 
 Source: the controller is a CD4021B 8-stage parallel-in, serial-out static shift register
-(behaviour of the part, TI CD4021B data sheet; button wiring and read order as commonly
-published for the standard controller). While P/S (the console's LATCH) is high the eight
-inputs are loaded; with P/S low every rising edge of CLOCK shifts by one stage. Each button
-pulls its input low when pressed (pull-ups otherwise), wired in the order A, B, Select,
-Start, Up, Down, Left, Right, A nearest the output. The serial input is grounded, so after
-eight shifts DATA stays low. Console timing used here (commonly published values; games
-differ): LATCH high 12 us, clock low 6 us and high at least 6 us, eight clocks per read.
+(TI CD4021B-Q1 data sheet, section "Description": parallel entry is asynchronous while
+PARALLEL/SERIAL CONTROL is high; with it low, data shifts on the positive CLOCK
+transition). Button wiring and read order as commonly published for the standard
+controller. P/S is the console's LATCH. Each button pulls its input low when pressed
+(pull-ups otherwise), wired in the order A, B, Select, Start, Up, Down, Left, Right, A
+nearest the output. The serial input is grounded, so after eight shifts DATA stays low.
+Console timing used here (commonly published values; games differ): LATCH high 12 us,
+clock low 6 us and high at least 6 us, eight clocks per read.
 
 Host side:
     buttons = nes.buttons(rx_word)        # e.g. {"A", "Start"}
