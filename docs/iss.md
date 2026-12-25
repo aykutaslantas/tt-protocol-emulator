@@ -244,7 +244,8 @@ Both tests drive random input pins and switch the host traffic between phases: n
 TX words (blocking PULL waits, non-blocking PULL takes `x`), no RX reads (blocking PUSH
 waits, non-blocking PUSH overflows) and flooding. Each test counts the situations that
 occurred and fails if a required one never did, so a change to the stimulus cannot quietly
-remove coverage. On a difference the test stops and prints the seed, the clock, the field,
+remove coverage. `test_random_programs` adds runs, up to three times the usual number, while a
+required situation is still missing. On a difference the test stops and prints the seed, the clock, the field,
 both values, the SM's configuration and the last 12 clocks with the instructions executed.
 
 The lockstep was checked against the RTL by mutation: 16 changes to `src/sm.v`,

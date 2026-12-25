@@ -12,13 +12,15 @@ the evidence for each protocol, verification, the FPGA run and the limits.
 ## At a glance
 
 - **Protocols:** UART, SPI (modes 0-3), I2C (100 and 400 kHz), 1-Wire, WS2812, HDMI-CEC,
-  PS/2, JTAG, SWD, CAN TX, NEC infrared, I2S and S/PDIF, plus pulse measurement and a
-  time-stamped bus sniffer. 24 programs, 7 to 26 instructions each.
+  PS/2, JTAG, SWD, CAN TX, NEC and RC-6 infrared, I2S, S/PDIF, TDM audio, MDIO, LIN master,
+  NES controller and EM4100, plus pulse measurement and a time-stamped bus sniffer.
+  19 protocols, 26 programs, 7 to 26 instructions each.
 - **Flexible after the freeze:** the RTL was frozen on 9 December; SPI modes 1-3, I2C
-  Fast-mode, PS/2, JTAG, SWD and CAN TX were added afterwards as programs only. In a
-  [flexibility trial](docs/flexibility_trial.md) a public random number then picked three
-  protocols the chip had never run (NEC infrared, I2S, S/PDIF); all three were written for
-  the frozen chip within the 72-hour window and decoded by sigrok's own decoders.
+  Fast-mode, PS/2, JTAG, SWD and CAN TX were added afterwards as programs only.
+- **Nine protocols drawn by lot:** a public random number picked them from lists committed in
+  advance, in two rounds ([round 1](docs/flexibility_trial.md),
+  [round 2](docs/flexibility_trial_2.md)). All nine run on the frozen chip in simulation, and
+  sigrok's own decoders read them. Four of the six in round 2 needed no new program.
 - **Verified in layers:** an independent ISS in lockstep with the RTL, device models that
   check each protocol's specification, whole-chip tests at RTL and gate level, unbounded
   formal proofs ([formal.md](docs/formal.md)), netlist equivalence, mutation tests.
@@ -40,7 +42,8 @@ the evidence for each protocol, verification, the FPGA run and the limits.
 | [protocols.md](docs/protocols.md) | Every protocol, its evidence tier and the analysis of the ones out of reach |
 | [formal.md](docs/formal.md) | Formal proofs and netlist equivalence |
 | [fpga.md](docs/fpga.md) | FPGA prototype, measurements and captures |
-| [flexibility_trial.md](docs/flexibility_trial.md) | Rules, draw and results of the random protocol trial |
+| [flexibility_trial.md](docs/flexibility_trial.md) | Rules, draw and results of the random protocol trial, round 1 |
+| [flexibility_trial_2.md](docs/flexibility_trial_2.md) | Round 2: six more protocols |
 
 ## Try it
 
