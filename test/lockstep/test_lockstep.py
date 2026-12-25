@@ -326,11 +326,14 @@ class Lockstep:
         if st.delay:
             c["delay > 0"] += 1
 
+    def missing(self, required):
+        return [k for k in required if self.cov[k] == 0]
+
     def check_coverage(self, required):
         log = self.dut._log
         for k in sorted(self.cov):
             log.info(f"  coverage {k:32s} {self.cov[k]}")
-        missing = [k for k in required if self.cov[k] == 0]
+        missing = self.missing(required)
         assert not missing, f"seed={self.seed}: situations that never occurred: {missing}"
 
     # --- comparison ---
@@ -481,10 +484,14 @@ REQUIRED = ["jmp taken", "jmp not taken", "wait", "in", "out", "pull", "push", "
 async def test_random_programs(dut):
     """64 random words (rand_word: including reserved encodings), random
     CLKDIV/PINCTRL/EXECCTRL for each SM, random pins and host traffic; IMEM_WRITE while the
-    SMs run (isa.md 3.2: the current address, the address passed)."""
+    SMs run (isa.md 3.2: the current address, the address passed).
+    A rare situation can be absent from the first runs by chance: up to twice as many runs are
+    added until every required one has occurred."""
     ls = await start(dut)
     runs, cycles = env_int("LOCKSTEP_RUNS", 12), env_int("LOCKSTEP_CYCLES", 3000)
-    for run in range(runs):
+    for run in range(3 * runs):
+        if run >= runs and not ls.missing(REQUIRED):
+            break
         await ls.reset()
         await ls.load_imem([rand_word(ls.rng) for _ in range(IMEM_WORDS)])
         for i in range(NSM):
