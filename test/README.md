@@ -9,6 +9,7 @@ Every level uses cocotb with Icarus Verilog (`pip install -r requirements.txt`).
 | `sm/` | One state machine, instruction by instruction | `make -C sm` |
 | `lockstep/` | RTL and the ISS (`tools/iss.py`) side by side, compared every clock on random programs | `make -C lockstep` |
 | `spi_slave/`, `host_ctrl/` | The SPI target and the command decoder | `make -C spi_slave`, `make -C host_ctrl` |
+| `fifo/`, `imem/` | The FIFO and the instruction memory | `make -C fifo`, `make -C imem` |
 | `common/` | The host model (`host.py`), the device models (`models/`) and `vcd.py` | |
 
 The ISS-level tests of the programs are in `tools/tests/` (`python -m pytest tools/tests`).

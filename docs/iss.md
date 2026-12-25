@@ -174,8 +174,8 @@ python -m pytest tools/tests
   disabled).
 - `test_iss_programs.py`: the programs in `tools/programs/` run on the model at chip
   level against device models written from the program headers: a UART receiver and
-  transmitter (including back-to-back frames at -4.5 % and +3.5 % baud error and a framing
-  error), an SPI mode 0 target, and an I2C target with clock stretching. The UART tests
+  transmitter (including back-to-back frames with bits 4.5 % too short and 3.5 % too long, and a
+  framing error), an SPI mode 0 target, and an I2C target with clock stretching. The UART tests
   also run the wrap versions of both programs. The SPI and I2C tests also run the side-set
   versions (`spi_master_v2.haay`, `i2c_master_v2.haay`) at CLKDIV 1, 8 and 60, and measure
   their timing: SCK and SCL high and low times per CLKDIV, the 100 kHz and 400 kHz settings
@@ -189,7 +189,7 @@ python -m pytest tools/tests
   CLKDIV values, the counter wrap, a full RX FIFO and a line that is high at the start.
   RTL tests: `test/core/test_pulse_capture.py`.
 - `test_uart_sniff.py`: `uart_sniff.haay` against the UART line of `test/common/models/uart.py`:
-  bytes and time stamps, back-to-back frames at 115200 baud with -4 % to +3 % baud error, two
+  bytes and time stamps, back-to-back frames at 115200 baud with bits 4 % too short to 3 % too long, two
   lines merged by time, a framing error, the counter wrap, and the same sampling clocks as
   `uart_rx_wrap.haay`. RTL tests: `test/core/test_uart_sniff.py`.
 - `test_ws2812.py`: the WS2812 LED chain model in `test/common/models/` is tested on its

@@ -8,17 +8,21 @@ library, 134 on the RTL of the blocks and the core (including lockstep), and 40 
 
 ## Layers
 
-**1. Specification first.** `isa.md` defines every instruction, corner case and latency.
-Reviewing the text found bugs before RTL existed (the rule for writing a program while
-state machines (SMs) run came from such a review).
+**1. A written specification.** `isa.md` defines every instruction, corner case and latency. The
+order is worth stating: for the first instruction set the RTL came first (28 November), and the
+team member who had not written it wrote the specification from it the next day, with a source line
+for each rule. For wrap and side-set a draft came before the RTL (30 November, pull request 9).
+Reviewing the text found a gap: what happens when a program is written while a state machine (SM)
+runs.
 
-**2. An independent instruction-set simulator (ISS).** `tools/iss.py` was written from the specification, not from
-the RTL, by the team member who did not write the RTL; the specification was the only
-link between the two. It models the input synchronizer and the output register.
+**2. An instruction-set simulator (ISS).** `tools/iss.py` was written from the specification by the
+same team member, not by the author of the RTL. It models the input synchronizer and the output
+register. It is a second implementation, but not an independent reading of the protocols or of the
+intent: see "What remains open".
 
 **3. Device models that enforce the specification.** Each protocol is tested against a
 model of the other side that checks the protocol's rules, not only that data arrived:
-every I2C interval in UM10204 Table 10, SPI edge rules per mode, WS2812 timing windows,
+eight minimum times of UM10204 Table 10 for I2C (not the data hold and data valid times), SPI edge rules per mode, WS2812 timing windows,
 PS/2 inhibit time and when DATA may change, JTAG setup and hold, CAN stuffing, CRC and bit
 boundaries. The same model file is used at the ISS, RTL core and whole-chip levels.
 
@@ -32,8 +36,8 @@ overflow and others).
 
 **5. Whole chip and gate level.** System tests go through the SPI host interface at the
 Tiny Tapeout pins, as the RP2350 will. The same tests run on the gate-level netlist.
-In the last run, before round 2 of the flexibility trial, all 34 passed; the whole-chip tests of
-round 2 follow with the next layout run.
+In the GDS run of 25 December (commit `d04ec59`) all 40 passed, among them the nine protocols of the
+flexibility trial.
 
 **6. Formal proofs** ([formal.md](formal.md)). SymbiYosys, unbounded, on the RTL as it is.
 Each wrapper writes its expected values independently of the RTL.
@@ -43,6 +47,7 @@ Each wrapper writes its expected values independently of the RTL.
 | FIFO | equals a reference queue | proven (PDR, 2.2 s) |
 | SPI target | every byte at the pads is delivered, under the host timing rules | proven (1.4 s) |
 | SPI target + host controller | `TX_BYTES` and `TX_WORDS` decode | proven (67 s) |
+| the other host commands, the MISO path | | not proven; covered by the tests |
 | SM side-set | side-set rules | proven (k-induction) |
 | SM instructions | next state equals the ISA model | proven (~3 min), 12 covers reached |
 
@@ -107,10 +112,13 @@ failed. A selection:
 
 ## What remains open
 
-The ISS and the RTL come from one specification; a misunderstanding
-in both would pass lockstep. The device models (written from protocol specifications), the
-independent decoders and the FPGA run against real devices cover that side. Two eqy
-partitions are open.
+- The specification of the first instruction set was written from the RTL, and the ISS from the
+  specification. A misunderstanding in all three would pass lockstep. The device models, written
+  from protocol specifications, the sigrok decoders and the FPGA run against real devices cover
+  that side.
+- Two eqy partitions are open, both in the MISO read path, which no formal proof covers either.
+  Every register read and every received word in the gate-level tests uses it.
+- The host library has not run on the RP2350.
 
 ## Where the AI assistant was wrong
 
@@ -120,8 +128,8 @@ the design or a program on purpose to see that the tests can fail. Cases worth r
 
 | The assistant said | The measurement showed |
 |---|---|
-| The critical path is the input shifter; register it | −6.5 ns. The real path was PC → memory → decode → stall |
-| Synthesis removes 13 unused `EXECCTRL` bits | 128 flops kept by the read-back mux; −4.4 ns |
+| The critical path is the input shifter; register it | Slack +0.33 → −6.49 ns at 60 MHz. The real path was PC → memory → decode → stall |
+| Synthesis removes 13 unused `EXECCTRL` bits | 128 flops kept by the read-back mux; slack +0.68 → −4.37 ns at 60 MHz |
 | I2C at 400 kHz needs only CLKDIV 10 | t_LOW 1.25 µs < 1.3 µs; a new program was needed |
 | The PS/2 system test hangs because SPI writes are slow | The device sent its frame before the SM was enabled |
 | The JTAG mismatch is in the ISS harness | The core testbench lacked the input synchronizer (found by a team member) |

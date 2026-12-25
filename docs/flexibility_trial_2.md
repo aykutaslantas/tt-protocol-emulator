@@ -72,23 +72,34 @@ Index | Protocol | Minimum scope | Independent decoder (sigrok)
 
 ### Outcome
 
-All six protocols run on the frozen chip, within a day of the draw. **Four of the six needed
+All six protocols **passed**, with every criterion met, within 23 hours of the draw, the
+gate-level run included. **Four of the six needed
 no new program**: the host writes other words to programs that were written for other
 protocols. Nothing under `src/` or in `info.yaml` changed, and the assembler and the ISS got no
 fix.
 
 | Protocol | Program | New words | Merged after the draw | ISS | RTL core | System (SPI) | sigrok | Gate level | Class |
 |---|---|---|---|---|---|---|---|---|---|
-| MDIO clause 22 | `swd.haay` | 0 | 25 min | pass | pass | pass | [`mdio`](trial/mdio_sigrok.log) | pending | pending |
-| LIN 2.x master | `can_tx.haay`, `uart_rx_wrap.haay` | 0 | 59 min | pass | pass | pass | [`lin`](trial/lin_sigrok.log) | pending | pending |
-| NES controller | `nes_pad.haay` | 11 | 17 h 9 min | pass | pass | pass | [`nes_gamepad`](trial/nes_sigrok.log) | pending | pending |
-| RC-6, mode 0 | `nec_tx.haay` | 0 | 17 h 45 min | pass | pass | pass | [`ir_rc6`](trial/rc6_sigrok.log) | pending | pending |
-| EM4100 RFID tag | `spdif_tx.haay` | 0 | 18 h 21 min | pass | pass | pass | [`em4100`](trial/em4100_sigrok.log) | pending | pending |
-| TDM audio | `tdm_tx.haay` | 9 | 19 h 14 min | pass | pass | pass | [`tdm_audio`](trial/tdm_sigrok.log) | pending | pending |
+| MDIO clause 22 | `swd.haay` | 0 | 25 min | pass | pass | pass | [`mdio`](trial/mdio_sigrok.log) | pass | **PASS** |
+| LIN 2.x master | `can_tx.haay`, `uart_rx_wrap.haay` | 0 | 59 min | pass | pass | pass | [`lin`](trial/lin_sigrok.log) | pass | **PASS** |
+| NES controller | `nes_pad.haay` | 11 | 17 h 9 min | pass | pass | pass | [`nes_gamepad`](trial/nes_sigrok.log) | pass | **PASS** |
+| RC-6, mode 0 | `nec_tx.haay` | 0 | 17 h 45 min | pass | pass | pass | [`ir_rc6`](trial/rc6_sigrok.log) | pass | **PASS** |
+| EM4100 RFID tag | `spdif_tx.haay` | 0 | 18 h 21 min | pass | pass | pass | [`em4100`](trial/em4100_sigrok.log) | pass | **PASS** |
+| TDM audio | `tdm_tx.haay` | 9 | 19 h 14 min | pass | pass | pass | [`tdm_audio`](trial/tdm_sigrok.log) | pass | **PASS** |
 
 Merge commits on `main`: MDIO `34ee39a`, LIN `c0d5cd0`, NES `ba27628`, RC-6 `2cf103b`, EM4100
-`4838f43`, TDM `d04ec59`. The last criterion, the gate-level run, comes with the next GDS run
-on `main`; the classes follow then.
+`4838f43`, TDM `d04ec59`. Gate level: GDS run
+[51747728084](https://github.com/aykutaslantas/tt-protocol-emulator/actions/runs/51747728084) on
+`d04ec59`, 40 of 40 whole-chip tests passing on the netlist, the six trial tests among them.
+
+**How MDIO took 25 minutes.** The candidates and their scopes were ours and known before the draw,
+and the rules do not forbid thinking about them. The files for MDIO were written after the draw. It
+needed no program, and an AI assistant wrote the PHY model and the tests, which we then ran.
+
+**Departures from the rules.** Working hours were not recorded (rule 7 of round 1); the table gives
+the time from the draw to the merge. The models of LIN and RC-6 name their source
+without a section number, and the button order and timing of the NES model are commonly published
+values, not taken from a specification (rule 4 of round 1).
 
 ### Limits of these results
 
