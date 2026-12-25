@@ -44,15 +44,12 @@ in CI.
 | NEC infrared remote (flexibility trial) | `nec_tx` | **1** | `test_nec.py`: frames and repeat codes; 38 kHz carrier period and duty; word and program mutations | `test_nec.py`: frame and repeat code (CLKDIV 10) | `test_lockstep.py` | `test_nec_ir_via_spi` (real 38 kHz in RTL, CLKDIV 10 at gate level); [sigrok `ir_nec`](trial/nec_sigrok.log) |
 | I2S transmitter (flexibility trial) | `i2s_tx` | **1** | `test_i2s.py`: eight stereo frames without a gap, 48 kHz, LRCLK one BCLK before the MSB, program mutations | `test_i2s.py`: eight frames | `test_lockstep.py` | `test_i2s_via_spi`; [sigrok `i2s`](trial/i2s_sigrok.log) |
 | S/PDIF transmitter (flexibility trial) | `spdif_tx` | **1** | `test_spdif.py`: 16 subframes, preambles B/M/W, parity, channel status, 32 kHz measured on the pin, word and program mutations | `test_spdif.py`: subframes | `test_lockstep.py` | `test_spdif_via_spi` (host writes by the clock); [sigrok `spdif`](trial/spdif_sigrok.log) |
-| MDIO, clause 22 (flexibility trial 2) | `swd`, unchanged | **1** (GL pending) | `test_mdio.py`: PHY ID read, write and read back, no PHY at the address; MDC width at the pin; word and program mutations | `test_mdio.py`: read, write, absent PHY | `test_lockstep.py` | `test_mdio_via_spi` (1.67 MHz); [sigrok `mdio`](trial/mdio_sigrok.log) |
-| LIN 2.x master (flexibility trial 2) | `can_tx` and `uart_rx_wrap`, unchanged | **1** (GL pending) | `test_lin.py`: 1-8 data bytes, enhanced and classic checksum, slave 2 % off, no response; 19200 bit/s measured on the pin; word and program mutations | `test_lin.py`: two frames (6.5 times faster) | `test_lockstep.py` | `test_lin_master_via_spi` (19200 bit/s in RTL, 6.5 times faster at gate level); [sigrok `lin`](trial/lin_sigrok.log) |
-| NES controller (flexibility trial 2) | `nes_pad` | **1** (GL pending) | `test_nes.py`: each button alone and seven combinations; program mutations | `test_nes.py`: five reads | `test_lockstep.py` | `test_nes_via_spi`; [sigrok `nes_gamepad`](trial/nes_sigrok.log) |
-| RC-6 infrared remote, mode 0 (flexibility trial 2) | `nec_tx`, unchanged | **1** (GL pending) | `test_rc6.py`: frames, toggle bit; 36 kHz carrier period and duty; word and program mutations | `test_rc6.py`: two frames (CLKDIV 10) | `test_lockstep.py` | `test_rc6_ir_via_spi` (real 36 kHz in RTL, CLKDIV 10 at gate level); [sigrok `ir_rc6`](trial/rc6_sigrok.log), on the envelope |
-| EM4100 RFID tag (flexibility trial 2) | `spdif_tx`, unchanged | **1** (GL pending) | `test_em4100.py`: three repetitions without a gap, all parity bits; 512 us per bit measured on the pin; word and program mutations | `test_em4100.py`: three repetitions (256 times faster) | `test_lockstep.py` | `test_em4100_tag_via_spi` (real rate in RTL, 256 times faster at gate level); [sigrok `em4100`](trial/em4100_sigrok.log) |
-| TDM audio transmitter (flexibility trial 2) | `tdm_tx` | **1** (GL pending) | `test_tdm.py`: four frames of 8 slots without a gap, 8 kHz measured on the pin, underrun; word and program mutations | `test_tdm.py`: four frames | `test_lockstep.py` | `test_tdm_via_spi`; [sigrok `tdm_audio`](trial/tdm_sigrok.log) |
-
-GL pending: the whole-chip test passes on the RTL; the gate-level run follows with the next
-GDS run on `main`.
+| MDIO, clause 22 (flexibility trial 2) | `swd`, unchanged | **1** | `test_mdio.py`: PHY ID read, write and read back, no PHY at the address; MDC width at the pin; word and program mutations | `test_mdio.py`: read, write, absent PHY | `test_lockstep.py` | `test_mdio_via_spi` (1.67 MHz); [sigrok `mdio`](trial/mdio_sigrok.log) |
+| LIN 2.x master (flexibility trial 2) | `can_tx` and `uart_rx_wrap`, unchanged | **1** | `test_lin.py`: 1-8 data bytes, enhanced and classic checksum, slave 2 % off, no response; 19200 bit/s measured on the pin; word and program mutations | `test_lin.py`: two frames (6.5 times faster) | `test_lockstep.py` | `test_lin_master_via_spi` (19200 bit/s in RTL, 6.5 times faster at gate level); [sigrok `lin`](trial/lin_sigrok.log) |
+| NES controller (flexibility trial 2) | `nes_pad` | **1** | `test_nes.py`: each button alone and seven combinations; program mutations | `test_nes.py`: five reads | `test_lockstep.py` | `test_nes_via_spi`; [sigrok `nes_gamepad`](trial/nes_sigrok.log) |
+| RC-6 infrared remote, mode 0 (flexibility trial 2) | `nec_tx`, unchanged | **1** | `test_rc6.py`: frames, toggle bit; 36 kHz carrier period and duty; word and program mutations | `test_rc6.py`: two frames (CLKDIV 10) | `test_lockstep.py` | `test_rc6_ir_via_spi` (real 36 kHz in RTL, CLKDIV 10 at gate level); [sigrok `ir_rc6`](trial/rc6_sigrok.log), on the envelope |
+| EM4100 RFID tag (flexibility trial 2) | `spdif_tx`, unchanged | **1** | `test_em4100.py`: three repetitions without a gap, all parity bits; 512 us per bit measured on the pin; word and program mutations | `test_em4100.py`: three repetitions (256 times faster) | `test_lockstep.py` | `test_em4100_tag_via_spi` (real rate in RTL, 256 times faster at gate level); [sigrok `em4100`](trial/em4100_sigrok.log) |
+| TDM audio transmitter (flexibility trial 2) | `tdm_tx` | **1** | `test_tdm.py`: four frames of 8 slots without a gap, 8 kHz measured on the pin, underrun; word and program mutations | `test_tdm.py`: four frames | `test_lockstep.py` | `test_tdm_via_spi`; [sigrok `tdm_audio`](trial/tdm_sigrok.log) |
 
 Lockstep (`test/lockstep/`) runs every program in `tools/programs/` against the
 ISS with random pins and host traffic, without device models. It checks that RTL and
@@ -184,7 +181,7 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 4. Done: FPGA run against real devices ([fpga.md](fpga.md)).
 5. Done: the flexibility trial, three protocols drawn at random
    ([flexibility_trial.md](flexibility_trial.md)).
-6. Round 2 of the trial, six more protocols: all run on the RTL, gate level pending
+6. Done: round 2 of the trial, six more protocols
    ([flexibility_trial_2.md](flexibility_trial_2.md)).
 
 The RTL is frozen. A protocol that would need a hardware change is documented here with

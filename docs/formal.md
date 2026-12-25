@@ -113,7 +113,7 @@ resizing, clock tree).
   synthesis simplified this logic using the one-hot property (one state bit, `state[4]`,
   was removed), which a single partition cannot see, so the checker also tries state
   encodings that cannot occur. This path is exercised by every register read and RX read
-  of the 29 gate-level system tests.
+  of the gate-level system tests (29 at the time of this check).
 
 ## 4. Limits
 

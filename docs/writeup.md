@@ -18,7 +18,7 @@ simulation, and in the second round four of the six needed no new program.
 | Protocols | 19, with 26 programs of 7 to 26 instructions |
 | Drawn by lot after the freeze | 9 of 9 run; the last six within 20 hours of the draw |
 | Tests | 858 in CI, all passing; sigrok's decoders read all nine drawn protocols |
-| Hardware | the same RTL on an FPGA read five I2C sensors and ran four programs at once |
+| Hardware | the same RTL on an FPGA found five I2C sensors, measured with one of them, and ran four programs at once |
 | Layout | 8x4 tiles of IHP sg13cmos5l, 40 MHz with +7.32 ns setup slack at the slow corner; DRC, LVS and antenna clean |
 
 ## 1. Flexibility
@@ -47,9 +47,14 @@ the shapes a meaning.
 
 Each drawn protocol has to pass a test on the instruction-set simulator, one on the RTL of the
 core and one on the whole chip through its SPI pins, and sigrok has to decode the recorded
-waveform with the right values and no warning. Round 1 also passes on the gate-level netlist.
-Round 2 follows with the next layout run. Rules, results and what each protocol leaves out:
-[round 1](flexibility_trial.md), [round 2](flexibility_trial_2.md).
+waveform with the right values and no warning. The last step is the whole-chip test on the
+gate-level netlist of the layout. All nine pass every step. For RC-6 the sigrok evidence is weaker:
+that decoder needs the envelope of the infrared carrier, and our own model makes it.
+
+What this does not show: we wrote the lists, and left out protocols we already knew to be out of
+reach (section 5). For several of the nine the host computes every bit of a frame, and what the
+chip contributes is the timing. Rules, results, where we departed from our own rules, and what
+each protocol leaves out: [round 1](flexibility_trial.md), [round 2](flexibility_trial_2.md).
 
 ## 2. The chip
 
@@ -78,32 +83,50 @@ differences follow from the small area and the SPI link:
 |---|---|---|---|
 | Instruction memory | 32 words for 4 state machines | 64 words | The required protocols fit at once |
 | Scratch registers | two, and `mov` | one | Area. Programs count with it and take everything else from the host |
-| Time | no shared counter | a 24-bit cycle counter every program can read | Pulse widths to 25 ns, and a sniffer whose time stamps from several lines can be merged |
+| Time | no counter a program can read | one 24-bit cycle counter, read by every state machine | Measure pulses, and put several lines on one time axis |
 | Stopping a program | stops execution | can also release its pins | A stopped transfer does not block an open-drain bus |
 
-[design.md](design.md) has the full comparison and the reasons.
+Side-set goes the other way: ours reaches two pins, the PIO's up to five.
+[design.md](design.md) has the full comparison.
+
+The counter is what we would point to as new compared with the PIO. A program can put the time into its data word, and
+because all four state machines read the same counter, the words of different lines sort into one
+list:
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/sniff-dark.svg">
+  <img src="img/sniff-light.svg" width="100%" alt="Two state machines record the two directions of a UART link. Their time stamps come from one counter, so eight bytes from two lines sort into one list, also when two start bits are only 750 ns apart.">
+</picture>
+</p>
+
+Two state machines run the same 11-instruction program on the two directions of a UART link. The
+bytes on line B started at any moment, and the host needs no logic of its own to put them in
+order. The waveforms and the time stamps come from the simulation of the layout's netlist.
 
 ## 3. Verification
 
 Most of our time went here. Each layer catches something the others cannot; the details are in
 [verification.md](verification.md).
 
-- **Two readings of one specification.** One of us wrote the RTL, the other wrote the
-  instruction-set simulator from the specification. A lockstep test runs both on random programs
-  and compares their state on every clock.
+- **A second implementation.** One of us wrote the RTL. The other wrote the specification of the
+  first instruction set from that RTL, and then the instruction-set simulator from the
+  specification. A lockstep test runs both on random programs and compares their state on every
+  clock. It finds slips in either one, not a misunderstanding they share.
 - **Device models with rules.** The other side of each protocol is a model that checks the
-  protocol's timing, not only that data arrived. For I2C, that is every interval in the timing
-  table of the standard.
-- **Proofs.** The FIFO, the SPI input, the host commands, side-set and the instruction semantics
-  are proved with SymbiYosys for any number of clocks. An equivalence check of the RTL against
+  protocol's timing, not only that data arrived. For I2C, those are eight minimum times from the
+  timing table of the standard, for example how long the clock stays low.
+- **Proofs.** The FIFO, the path of a byte from the SPI pins, the commands that fill the transmit
+  FIFOs, side-set and the instruction semantics are proved with SymbiYosys for any number of
+  clocks. Register access, program loading and the read path are covered by tests only. An equivalence check of the RTL against
   the routed netlist proves 551 of 553 partitions; the other two are open.
 - **Tests that are tested.** For almost every change we broke the design, a program or its data
   on purpose and checked that a test fails.
 - **Someone else's opinion.** Our models and our programs come from the same two people, so a
   shared misreading would pass. sigrok's decoders were written by others.
 
-The checks paid off most when they caught our own tests. One mutation moved the I2S word select onto the
-clock edge where a receiver samples it, and our model did not notice; it does now. A test that
+The checks paid off most when they caught our own tests. One mutation moved the I2S word select
+onto the clock edge where a receiver samples it, and our model did not notice; it does now. A test that
 claimed to measure the S/PDIF rate computed it from a constant. In a review, a sweep of 10 240
 CAN frames showed that our model rejected 165 valid ones. Each time the chip was right and the
 test was not.
@@ -115,8 +138,8 @@ The unchanged RTL runs on a Zybo Z7-20 FPGA board at 40 MHz ([fpga.md](fpga.md))
 | Test | Result |
 |---|---|
 | UART loopback on two state machines | 52 bytes without an error, 115 211 baud measured for a setting of 115 201 |
-| I2C with an ST sensor board | all five sensors found; the accelerometer reads 1.0 g, the temperature 22 °C |
-| Four programs at once | I2C to a sensor, SPI, UART transmit and receive; the logic analyzer shows I2C traffic during 12 of 13 UART bursts |
+| I2C with an ST sensor board | all five sensors found and identified; one of them measures 1.0 g and 22 °C |
+| Four programs at once | I2C to a sensor, SPI, UART transmit and receive at 2400 baud; the logic analyzer shows I2C traffic during 12 of 13 UART bursts |
 
 ![Logic analyzer capture: one state machine sends "4 SM" over UART while another reads a sensor over I2C; an SPI transfer follows](fpga/concurrent_uart_i2c_spi.png)
 
@@ -129,8 +152,8 @@ The nine drawn protocols have not met a real device yet.
 ## 5. Limits
 
 - **The host link is the bottleneck, not the state machines.** S/PDIF needs a 32-bit word every
-  7.8 µs. Our simulated host keeps up; the MicroPython library on the Tiny Tapeout board cannot,
-  it would need its SPI fed by DMA. In the capture above, I2C pauses with the clock held low
+  7.8 µs. Our simulated host keeps up; we expect that MicroPython on the Tiny Tapeout board
+  cannot, and that it needs an SPI fed by DMA. In the capture above, I2C pauses with the clock held low
   while it waits for the host.
 - **USB device.** It has to answer within a few bit times. Through an SPI host that is not
   possible.
@@ -138,8 +161,8 @@ The nine drawn protocols have not met a real device yet.
   bandwidth than we have.
 - **CAN is transmit only.** Receiving needs resynchronization and bit unstuffing at once, which
   we have not shown to fit in a state machine with one register.
-- **Fast round trips.** Inputs arrive two clocks late. SPI at its highest rate, 6.67 MHz, needs a
-  device that answers within 25 ns.
+- **Fast round trips.** Inputs arrive two clocks late. At 6.67 MHz, the fastest SPI in our
+  whole-chip tests, the device has to answer within 25 ns.
 
 [protocols.md](protocols.md) has the numbers, and the evidence for every protocol.
 
@@ -153,9 +176,9 @@ The nine drawn protocols have not met a real device yet.
 
 Hold slack is +0.07 ns at the fast corner, power 11.3 mW, 41 134 cells. The flow reports 56 MHz
 at the slow corner. We claim 40 MHz, because routing limits this design and small changes moved
-the slack by several nanoseconds: registering the inputs, a textbook improvement, cost 6.5 ns.
-We measured such ideas in the full flow and reverted the ones that lost
-([design.md](design.md)).
+the slack by several nanoseconds. Registering the inputs, a textbook improvement, took it from
++0.33 to −6.49 ns at the 60 MHz we aimed for then. We measured such ideas in the full flow and
+reverted the ones that lost ([design.md](design.md)).
 On 9 December, with 7 ns to spare, we stopped adding hardware and spent the rest of the time on
 programs and tests.
 
@@ -168,7 +191,7 @@ confirmed it. It was wrong often enough to make the rule worthwhile:
 
 | The assistant said | What we measured |
 |---|---|
-| The critical path is the input shifter; register it | −6.5 ns. The real path ran from the program counter through the memory to the stall logic |
+| The critical path is the input shifter; register it | Slack fell from +0.33 to −6.49 ns. The real path ran from the program counter through the memory to the stall logic |
 | I2C at 400 kHz needs only another clock divider | The clock was low for 1.25 µs, below the 1.3 µs minimum; a new program was needed |
 | A mutation run passed | The text substitution had not matched, so nothing had been broken. Every mutation now has to prove that it applies |
 
@@ -177,8 +200,9 @@ The other cases are in [verification.md](verification.md).
 ## 8. Try it
 
 `make -C test` simulates the whole chip, `python -m pytest tools/tests` runs every program on the
-instruction-set simulator. On the Tiny Tapeout board, the MicroPython library in `host/` loads a
-program and moves data; [host.md](host.md) starts with an example.
+instruction-set simulator. `host/` has a library in plain Python, written to run under MicroPython
+on the Tiny Tapeout board, that loads programs and moves data ([host.md](host.md)). It is tested
+against the simulated chip and ran the FPGA demos from a PC; it has not run on the board yet.
 
 ## Team
 

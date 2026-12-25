@@ -198,7 +198,7 @@ SCL low, which I2C allows. SM2 keeps sending UART bits without a pause.
 
 ## Limits
 
-- An FPGA is not the ASIC: timing (+11.5 ns slack at 40 MHz here, +7.35 ns in the
+- An FPGA is not the ASIC: timing (+11.5 ns slack at 40 MHz here, +7.3 ns in the
   slow corner of the ASIC), pads and the reset and clock paths differ. The test checks
   the logic and its interaction with real devices, not the silicon.
 - Host bandwidth: every frame crosses USB-UART and the PS, so the host refills the

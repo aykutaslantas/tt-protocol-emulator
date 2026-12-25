@@ -51,7 +51,7 @@ Instructions are 16 bits: `[15:12]` opcode, `[11:8]` delay, `[7:0]` operand. Eac
 |-------------|----------|
 | `JMP`  | Jump always, if `x != 0` (with post-decrement), if `x == 0`, or if a pin is high |
 | `WAIT` | Stall until a pin reaches a given level |
-| `IN`   | Shift 1-32 bits from pins, `x` or zeros into the ISR |
+| `IN`   | Shift 1-32 bits from pins, `x`, zeros or the cycle counter into the ISR |
 | `OUT`  | Shift 1-32 bits from the OSR to pins, pin directions or `x` |
 | `PULL` | Load the OSR from the TX FIFO (blocking or non-blocking) |
 | `PUSH` | Send the ISR to the RX FIFO (blocking or non-blocking) |

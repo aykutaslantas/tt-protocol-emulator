@@ -15,7 +15,7 @@ resolved explicitly, by changing either the RTL or this document.
 
 - Bit ranges are written `[msb:lsb]`; bit 0 is the least significant bit.
 - Numbers prefixed with `0x` are hexadecimal, `0b` binary.
-- *Clock* is the chip clock (`clk`, nominally 40 MHz, 60 MHz typical). *Tick* is the SM time step
+- *Clock* is the chip clock (`clk`, nominally 40 MHz). *Tick* is the SM time step
   produced by the SM's clock divider (Section 3.1).
 - *Relative pin* is a pin number as seen by a program; *physical pin* is the SM pin index
   0..15 after PINCTRL mapping (Section 8).

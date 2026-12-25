@@ -17,9 +17,9 @@ chip, and four of the last six needed no new program, only other data.
 </p>
 
 These are the waveforms the programs in this repository put on the pins, computed with our
-instruction-set simulator. The same programs run on the RTL of the whole chip, and sigrok's
-decoders, which we did not write, read the results. The nine have been simulated, not yet
-connected to real devices. Rules, draws and limits:
+instruction-set simulator. The same programs pass on the RTL of the whole chip and on the
+netlist of the finished layout, and sigrok's decoders, which we did not write, read the results.
+The nine have been simulated, not yet connected to real devices. Rules, draws and limits:
 [round 1](docs/flexibility_trial.md), [round 2](docs/flexibility_trial_2.md).
 
 ## The chip
@@ -41,6 +41,23 @@ competition requires running at the same time.
 
 The design targets IHP's 130 nm process through Tiny Tapeout: 8x4 tiles, 40 MHz, 1 377 lines
 of Verilog.
+
+## One clock for every line
+
+The idea comes from the PIO of the Raspberry Pi RP2040. What our state machines add is a sense of
+time: they all read one cycle counter, so a program can stamp what it sees, and the stamps of
+different lines can be compared.
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/sniff-dark.svg">
+  <img src="docs/img/sniff-light.svg" width="100%" alt="Two state machines record the two directions of a UART link. Their time stamps come from one counter, so eight bytes from two lines sort into one list, also when two start bits are only 750 ns apart.">
+</picture>
+</p>
+
+Two state machines run the same 11-instruction program on the two directions of a UART link. The
+host sorts their words by time and has the conversation in order. The waveforms and the stamps come
+from the simulation of the layout's netlist.
 
 ## A protocol in five instructions
 
@@ -69,8 +86,8 @@ Every bit therefore takes four ticks, also across the reload:
 
 <p><img src="docs/img/bench.jpg" width="100%" alt="Zybo Z7-20 FPGA board wired to an ST sensor board on a breadboard, with a logic analyzer in front."></p>
 
-The same RTL runs on a Zybo Z7-20 FPGA board. It read five I2C sensors on the ST board on the
-left, and ran I2C, SPI, UART transmit and UART receive on the four state machines at once.
+The same RTL runs on a Zybo Z7-20 FPGA board. It found the five I2C sensors on the ST board on
+the left, measured gravity and temperature with one of them, and ran I2C, SPI, UART transmit and UART receive on the four state machines at once.
 [fpga.md](docs/fpga.md) has the measurements, the logic analyzer captures and four problems
 that only showed up on hardware.
 
@@ -82,7 +99,8 @@ that only showed up on hardware.
 | Someone else's decoders read them | Logs of sigrok's decoders in [`docs/trial/`](docs/trial) |
 | RTL and simulator agree on every clock | [`test/lockstep/`](test/lockstep) compares them on random programs |
 | The tests catch mistakes | Broken designs and programs must make a test fail: [the list](docs/verification.md#mutation-tests), and what we learned when one did not |
-| FIFOs, SPI interface and instruction behaviour are proved | [formal.md](docs/formal.md) |
+| FIFOs, the SPI receive path and instruction behaviour are proved | [formal.md](docs/formal.md), with what the proofs leave out |
+| It works after layout | All 40 whole-chip tests pass on the gate-level netlist, the nine drawn protocols among them ([results](docs/verification.md)) |
 | The layout meets timing | Setup slack +7.32 ns at the slow corner; DRC, LVS and antenna checks clean ([write-up](docs/writeup.md)) |
 | What it cannot do | USB device, 10BASE-T and CAN receive, with the reasons, in [protocols.md](docs/protocols.md) |
 
@@ -102,8 +120,8 @@ make -C test                              # the whole chip through its SPI inter
 make -C formal                            # proofs (OSS CAD Suite in PATH)
 ```
 
-On the Tiny Tapeout board, the MicroPython library in [`host/`](host) loads programs and moves
-data ([host.md](docs/host.md)).
+The Python library in [`host/`](host) loads programs and moves data ([host.md](docs/host.md)). It is
+written for MicroPython on the Tiny Tapeout board; so far it has run on a PC.
 
 ## Read more
 

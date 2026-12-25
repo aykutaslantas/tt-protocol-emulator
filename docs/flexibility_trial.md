@@ -85,8 +85,8 @@ Each drawn protocol is classified as:
 ### Outcome
 
 All three protocols **passed**, with every criterion met within the window, as programs,
-host code, device models and tests only: nothing under `src/` changed, and the assembler
-and the ISS got no fix.
+host code, device models and tests only. No code under `src/` changed (comments were
+translated), and the assembler and the ISS got no fix. `info.yaml` did change: see Departures.
 
 | Protocol | Program | Words | Merged after the draw | ISS | RTL core | System (SPI) | sigrok | Gate level | Class |
 |---|---|---|---|---|---|---|---|---|---|
@@ -97,6 +97,14 @@ and the ISS got no fix.
 Merge commits on `main`: NEC `bafa8e9`, I2S and S/PDIF `90fad70` (one branch). Gate level:
 the GDS run on `main` after `90fad70` finished before the window closed, 34 of 34
 whole-chip tests passing on the netlist, the three trial tests among them.
+
+### Departures from the rules
+
+- **Rule 1, `info.yaml`.** Commit `202e45e` (24 Dec, 05:39 UTC, inside the window) changed pin names
+  and the project description in `info.yaml`. The rule says nothing in that file changes. The clock,
+  the tile size and the source list are the same, so the chip is too, but the rule was broken.
+- **Rule 7, time spent.** We did not record working hours. The table gives the time from the draw to
+  the merge instead.
 
 ### What we learned
 

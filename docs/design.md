@@ -62,8 +62,8 @@ We changed what does not fit a few tiles behind an SPI link.
 | Instruction memory | 32 words per block, shared by 4 SMs | 64 words shared by 4 SMs | The required protocols (UART TX and RX, SPI, I2C) fit at once |
 | Scratch registers | X, Y, and `mov` | `x` only | Area and timing. Programs count with `x` and take the rest from the host word |
 | Autopush / autopull | yes | no | Explicit `push` / `pull`: fewer modes to verify. The 4-word FIFOs and the SPI poll rate are the real limit |
-| Time stamps | no shared counter | 24-bit cycle counter, read with `in cnt`, the same for all SMs | Pulse widths, frequency, and a sniffer whose words from several SMs can be merged by time |
-| Side-set | up to 5 bits | up to 2 pins, optional per instruction, also to pin directions; applied when the instruction issues, also while it stalls | `wait 1 pin SCL side 0` releases SCL and waits for it in one instruction |
+| Time stamps | no counter a program can read | 24-bit cycle counter, read with `in cnt`, the same for all SMs | Pulse widths, frequency, and a sniffer whose words from several SMs can be merged by time |
+| Side-set | up to 5 bits | up to 2 pins, with the same options: optional per instruction, to pins or pin directions, applied also while the instruction stalls | Area. A subset of the PIO's. `wait 1 pin SCL side 0` releases SCL and waits for it in one instruction |
 | Stopping an SM | stops execution | optional `release_on_disable` frees the SM's pins | Stopping an SM in the middle of a transfer frees an open-drain bus |
 | Writing programs while running | through the system bus | a defined rule: a running SM keeps a copy of its current word; other writes take effect at once | Loading a program for one SM while the others keep running. Covered by the lockstep test |
 | Host | system bus and DMA | SPI from the RP2350 | The Tiny Tapeout board. It limits streaming protocols ([protocols.md](protocols.md)) |
@@ -81,20 +81,23 @@ Hold: +0.071 ns at the fast corner, with LibreLane 3.1.0. With 3.1.0rc1 the same
 layout has 41 134 standard cells and 3455 flip-flops at 50.6 % utilization, and the flow reports
 11.34 mW at the typical corner. 40 MHz is the RP2350's 120 MHz divided by 3.
 
-**Tried and reverted (each measured):**
+**Tried and reverted.** These runs were made at 60 MHz, our target until 6 December. Setup slack at
+the slow corner:
 
-| Change | Effect |
-|---|---|
-| Registered input path | −6.5 ns, 620 violations |
-| 32-bit `EXECCTRL` storage | −4.4 ns, routing congestion |
-| Placement density 55 % | −7.9 ns |
-| Shared shifter | more congestion |
-| 60 MHz on the same flow | fails timing |
+| Change | Before | After |
+|---|---|---|
+| Registered input path | +0.33 ns | −6.49 ns, 620 violations |
+| 32-bit `EXECCTRL` storage | +0.68 ns | −4.37 ns, 47 violations |
+| Placement density 55 % instead of 60 % | −4.07 ns | −7.89 ns, 29 violations |
+| One rotator shared by OUT and IN | placement overflow 12.8 % | 15.1 % |
+
+The −4.07 ns in the third row is the reason for 40 MHz: a newer version of the flow no longer
+closed 60 MHz, with or without the changes above.
 
 ## Tolerances
 
 | Protocol | Measured in simulation |
 |---|---|
-| UART receive | works from −4.5 % to +3.5 % baud error, also with back-to-back frames |
+| UART receive | works with bits from 4.5 % too short to 3.5 % too long, also with back-to-back frames |
 | SPI | the slave may change its output up to 25 ns after the clock edge at CLKDIV 1, 125 ns at 2, 875 ns at 8 |
 | WS2812 | 45 clocks per bit, exact at the pad |
