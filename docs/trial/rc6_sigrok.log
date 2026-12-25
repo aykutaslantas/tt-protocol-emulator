@@ -1,0 +1,66 @@
+# sigrok-cli 0.7.2
+# sigrok-cli -I vcd -i test/sigrok_out/rc6_system.vcd -P ir_rc6:ir=ir:polarity=active-high -A ir_rc6
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: Synchronisation
+ir_rc6-1: Startbit
+ir_rc6-1: Field: 0
+ir_rc6-1: Toggle: 0
+ir_rc6-1: Synchronisation
+ir_rc6-1: Startbit
+ir_rc6-1: Field: 0
+ir_rc6-1: Toggle: 0
+ir_rc6-1: 0
+ir_rc6-1: 1
+ir_rc6-1: 0
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 0
+ir_rc6-1: 1
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: Address: 5A
+ir_rc6-1: Data: 3C
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 1
+ir_rc6-1: Synchronisation
+ir_rc6-1: Startbit
+ir_rc6-1: Field: 0
+ir_rc6-1: Toggle: 1
+ir_rc6-1: Synchronisation
+ir_rc6-1: Startbit
+ir_rc6-1: Field: 0
+ir_rc6-1: Toggle: 1
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 0
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: 1
+ir_rc6-1: Address: C3
+ir_rc6-1: Data: 0F
