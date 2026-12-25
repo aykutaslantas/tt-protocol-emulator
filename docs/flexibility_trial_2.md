@@ -72,4 +72,58 @@ Index | Protocol | Minimum scope | Independent decoder (sigrok)
 
 ### Outcome
 
-To be filled after the window.
+All six protocols run on the frozen chip, within a day of the draw. **Four of the six needed
+no new program**: the host writes other words to programs that were written for other
+protocols. Nothing under `src/` or in `info.yaml` changed, and the assembler and the ISS got no
+fix.
+
+| Protocol | Program | New words | Merged after the draw | ISS | RTL core | System (SPI) | sigrok | Gate level | Class |
+|---|---|---|---|---|---|---|---|---|---|
+| MDIO clause 22 | `swd.haay` | 0 | 25 min | pass | pass | pass | [`mdio`](trial/mdio_sigrok.log) | pending | pending |
+| LIN 2.x master | `can_tx.haay`, `uart_rx_wrap.haay` | 0 | 59 min | pass | pass | pass | [`lin`](trial/lin_sigrok.log) | pending | pending |
+| NES controller | `nes_pad.haay` | 11 | 17 h 9 min | pass | pass | pass | [`nes_gamepad`](trial/nes_sigrok.log) | pending | pending |
+| RC-6, mode 0 | `nec_tx.haay` | 0 | 17 h 45 min | pass | pass | pass | [`ir_rc6`](trial/rc6_sigrok.log) | pending | pending |
+| EM4100 RFID tag | `spdif_tx.haay` | 0 | 18 h 21 min | pass | pass | pass | [`em4100`](trial/em4100_sigrok.log) | pending | pending |
+| TDM audio | `tdm_tx.haay` | 9 | 19 h 14 min | pass | pass | pass | [`tdm_audio`](trial/tdm_sigrok.log) | pending | pending |
+
+Merge commits on `main`: MDIO `34ee39a`, LIN `c0d5cd0`, NES `ba27628`, RC-6 `2cf103b`, EM4100
+`4838f43`, TDM `d04ec59`. The last criterion, the gate-level run, comes with the next GDS run
+on `main`; the classes follow then.
+
+### Limits of these results
+
+- **Simulation only.** None of the six has met a real device.
+- **RC-6.** sigrok's decoder reads the envelope of the carrier, not the carrier. Our line model
+  makes that envelope from the pin (it also checks the carrier's period and duty), so this
+  decode is less independent than the others.
+- **EM4100.** The pin carries the digital code. The coil and its load switch, which a real tag
+  needs, are not part of the chip.
+- **LIN.** Master only: header out, response in. The slave in the tests is our model. The TX
+  pin is low, which is dominant on the bus, until its state machine is enabled; the host has to
+  enable it before the receiver.
+- **TDM.** The host has to supply a word every 15.6 us. As for S/PDIF in round 1, the
+  simulation host can do that; we do not expect the MicroPython library to.
+- **Speed.** LIN, RC-6 and EM4100 run at their real rate in the RTL whole-chip test and faster
+  at gate level (6.5, 37 and 256 times), with the same programs and words.
+
+### What we learned
+
+- **Programs describe line shapes, not protocols.** `swd` drives or releases a line for a number
+  of clocks, `can_tx` sends any bit sequence, `nec_tx` sends (mark, space) pairs and `spdif_tx`
+  sends levels at a fixed rate. That is why they fit protocols nobody had in mind for them.
+- **LIN with a CAN program.** A UART transmitter cannot send LIN's break, 13 dominant bits. A
+  program that sends an arbitrary bit sequence can. The receiver hears its own header: it drops
+  the break as a framing error and returns the sync byte and the ID as an echo, which the host
+  checks.
+- **TDM in 9 words, I2S in 24.** In `i2s_tx` the program makes the word select. In `tdm_tx` the
+  host supplies the frame sync next to each data bit and side-set makes the clock, so the
+  number of slots and the place of the sync are choices of the host.
+- **The decoder has limits too.** With 14 units of silence between RC-6 frames, sigrok's decoder
+  missed some second frames that our model read; the tests use 16 (the format asks for at least
+  6). The EM4100 decoder finishes a code only when the next one starts, so the test sends four
+  codes for three decoded ones.
+- **The tests outgrew the CI job.** With the EM4100 test, which simulates 131 ms at the real
+  rate, the whole-chip job passed its 15-minute limit on slower runners. The limit is now 30
+  minutes. In the same CI run the random lockstep test failed because one situation it requires
+  never came up in its random programs; RTL and ISS did not differ. It now adds runs until every
+  required situation has occurred.

@@ -157,9 +157,10 @@ The program:
 This is the same sequence that the system test `test_uart_via_spi` (`test/test.py`) runs on
 the RTL and on the gate-level netlist.
 
-**More programs.** `tools/programs/` holds 24 programs (UART, SPI modes 0-3, I2C at 100
+**More programs.** `tools/programs/` holds 26 programs (UART, SPI modes 0-3, I2C at 100
 and 400 kHz, 1-Wire, WS2812, HDMI-CEC, PS/2, JTAG, SWD, CAN TX, NEC infrared, I2S, S/PDIF,
-pulse measurement, a time-stamped sniffer). Each header gives the PINCTRL and CLKDIV
+TDM audio, NES controller, pulse measurement, a time-stamped sniffer). Some of them also run
+MDIO, LIN, RC-6 and EM4100 with other host words. Each header gives the PINCTRL and CLKDIV
 settings and the host word format; `docs/protocols.md` lists them with their evidence.
 Assemble one with `python tools/asm.py tools/programs/<name>.haay`. The MicroPython library
 in `host/` wraps the frames above.

@@ -44,6 +44,15 @@ in CI.
 | NEC infrared remote (flexibility trial) | `nec_tx` | **1** | `test_nec.py`: frames and repeat codes; 38 kHz carrier period and duty; word and program mutations | `test_nec.py`: frame and repeat code (CLKDIV 10) | `test_lockstep.py` | `test_nec_ir_via_spi` (real 38 kHz in RTL, CLKDIV 10 at gate level); [sigrok `ir_nec`](trial/nec_sigrok.log) |
 | I2S transmitter (flexibility trial) | `i2s_tx` | **1** | `test_i2s.py`: eight stereo frames without a gap, 48 kHz, LRCLK one BCLK before the MSB, program mutations | `test_i2s.py`: eight frames | `test_lockstep.py` | `test_i2s_via_spi`; [sigrok `i2s`](trial/i2s_sigrok.log) |
 | S/PDIF transmitter (flexibility trial) | `spdif_tx` | **1** | `test_spdif.py`: 16 subframes, preambles B/M/W, parity, channel status, 32 kHz measured on the pin, word and program mutations | `test_spdif.py`: subframes | `test_lockstep.py` | `test_spdif_via_spi` (host writes by the clock); [sigrok `spdif`](trial/spdif_sigrok.log) |
+| MDIO, clause 22 (flexibility trial 2) | `swd`, unchanged | **1** (GL pending) | `test_mdio.py`: PHY ID read, write and read back, no PHY at the address; MDC width at the pin; word and program mutations | `test_mdio.py`: read, write, absent PHY | `test_lockstep.py` | `test_mdio_via_spi` (1.67 MHz); [sigrok `mdio`](trial/mdio_sigrok.log) |
+| LIN 2.x master (flexibility trial 2) | `can_tx` and `uart_rx_wrap`, unchanged | **1** (GL pending) | `test_lin.py`: 1-8 data bytes, enhanced and classic checksum, slave 2 % off, no response; 19200 bit/s measured on the pin; word and program mutations | `test_lin.py`: two frames (6.5 times faster) | `test_lockstep.py` | `test_lin_master_via_spi` (19200 bit/s in RTL, 6.5 times faster at gate level); [sigrok `lin`](trial/lin_sigrok.log) |
+| NES controller (flexibility trial 2) | `nes_pad` | **1** (GL pending) | `test_nes.py`: each button alone and seven combinations; program mutations | `test_nes.py`: five reads | `test_lockstep.py` | `test_nes_via_spi`; [sigrok `nes_gamepad`](trial/nes_sigrok.log) |
+| RC-6 infrared remote, mode 0 (flexibility trial 2) | `nec_tx`, unchanged | **1** (GL pending) | `test_rc6.py`: frames, toggle bit; 36 kHz carrier period and duty; word and program mutations | `test_rc6.py`: two frames (CLKDIV 10) | `test_lockstep.py` | `test_rc6_ir_via_spi` (real 36 kHz in RTL, CLKDIV 10 at gate level); [sigrok `ir_rc6`](trial/rc6_sigrok.log), on the envelope |
+| EM4100 RFID tag (flexibility trial 2) | `spdif_tx`, unchanged | **1** (GL pending) | `test_em4100.py`: three repetitions without a gap, all parity bits; 512 us per bit measured on the pin; word and program mutations | `test_em4100.py`: three repetitions (256 times faster) | `test_lockstep.py` | `test_em4100_tag_via_spi` (real rate in RTL, 256 times faster at gate level); [sigrok `em4100`](trial/em4100_sigrok.log) |
+| TDM audio transmitter (flexibility trial 2) | `tdm_tx` | **1** (GL pending) | `test_tdm.py`: four frames of 8 slots without a gap, 8 kHz measured on the pin, underrun; word and program mutations | `test_tdm.py`: four frames | `test_lockstep.py` | `test_tdm_via_spi`; [sigrok `tdm_audio`](trial/tdm_sigrok.log) |
+
+GL pending: the whole-chip test passes on the RTL; the gate-level run follows with the next
+GDS run on `main`.
 
 Lockstep (`test/lockstep/`) runs every program in `tools/programs/` against the
 ISS with random pins and host traffic, without device models. It checks that RTL and
@@ -54,7 +63,8 @@ milliseconds. Their system tests run at a smaller CLKDIV (4 instead of 40 for 1-
 50 instead of 2000 for CEC, 4 instead of 40 for PS/2) and the device model sees time scaled by the same factor, so
 the gate-level run stays short. The real CLKDIV values run in the RTL core tests.
 The NEC system test runs the real 38 kHz carrier in RTL (one frame is 2.7 million clocks)
-and CLKDIV 10 at gate level, with the same program and words.
+and CLKDIV 10 at gate level, with the same program and words. LIN, RC-6 and EM4100 are done
+the same way.
 
 ## 3. Resources and speed
 
@@ -84,6 +94,17 @@ system clock.
 | `nec_tx` | 9 | 1 | - | 38 kHz carrier, 1/3 duty, at CLKDIV 350 + 225/256 | one host word per (mark, space) pair; any pulse-distance IR protocol |
 | `i2s_tx` | 24 | 3 | 6 | BCLK 1.536 MHz, 48 kHz stereo at CLKDIV 4 + 87/256 | one host word per 16-bit stereo frame |
 | `spdif_tx` | 9 | 1 | 2 per half-cell | 32 kHz exactly (4.096 MHz half-cells) at CLKDIV 4 + 226/256 | the host writes biphase-mark half-cells, 32 per word; it must supply a word every 7.8 us |
+| `nes_pad` | 11 | 3 | 12 us | 83 kHz clock, one read in 0.12 ms, at CLKDIV 40 | one host word per read, the eight buttons in one RX word |
+| `tdm_tx` | 9 | 3 | 4 | bit clock 1.024 MHz, 8 slots of 16 bits at 8 kHz, at CLKDIV 9 + 196/256 | side-set drives the clock; the host word holds the sync and data level of each bit; it must supply a word every 15.6 us |
+
+Programs that run a second protocol with other host words, unchanged:
+
+| Program | Also runs | Setting |
+|---------|-----------|---------|
+| `swd` | MDIO clause 22 | CLKDIV 3: MDC 1.67 MHz, high 225 ns, low 375 ns (CLKDIV 2 would give 150 ns high, below the 160 ns minimum) |
+| `can_tx` + `uart_rx_wrap` | LIN 2.x master | 19200 bit/s at CLKDIV 260 + 107/256 and 130 + 53/256; the header is a bit sequence, the response is received as UART bytes |
+| `nec_tx` | RC-6 mode 0 | 36 kHz carrier at CLKDIV 370 + 95/256; the host merges the Manchester halves into (mark, space) pairs |
+| `spdif_tx` | EM4100 | 256 us per half bit at CLKDIV 5120; the host writes the Manchester levels, four words per tag code |
 
 Programs that fit together in the 64 words, one per SM:
 
@@ -149,7 +170,7 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 | Time-stamped protocol sniffer | 1 | `uart_sniff.haay` (11 words): one word per UART byte, `[31:24]` the byte and `[23:0]` the cycle counter one tick after the start bit, with the bit timing of `uart_rx_wrap.haay`. Several SMs listen to several lines and the host merges their words by time; start bits more than one tick apart are always in order. ISS: `test_uart_sniff.py`; RTL core: `test_uart_sniff.py` (both directions of a link, merged across the counter wrap); lockstep; system: `test_uart_sniff_via_spi` (both directions of a link at 115200 baud, two start bits 30 clocks apart stay in order) |
 | Reprogramming while running | 1 | IMEM writes while other SMs run (isa.md 3.2); covered by lockstep |
 | Real devices | 1 | On a Zybo Z7-20 FPGA, the unchanged RTL read five I2C sensors and ran I2C, SPI, UART TX and UART RX on four SMs at once ([fpga.md](fpga.md)) |
-| Protocols drawn at random after the freeze | 1 | A public random number picked NEC infrared, I2S and S/PDIF from a list committed in advance; all three were written for the frozen chip within 72 hours ([flexibility_trial.md](flexibility_trial.md)) |
+| Protocols drawn at random after the freeze | 1 | A public random number picked NEC infrared, I2S and S/PDIF from a list committed in advance; all three were written for the frozen chip within 72 hours ([flexibility_trial.md](flexibility_trial.md)). Round 2 drew six more (MDIO, LIN master, NES controller, RC-6, EM4100, TDM audio); four of them run with existing programs ([flexibility_trial_2.md](flexibility_trial_2.md)) |
 
 ## 5. Order of work
 
@@ -163,6 +184,8 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 4. Done: FPGA run against real devices ([fpga.md](fpga.md)).
 5. Done: the flexibility trial, three protocols drawn at random
    ([flexibility_trial.md](flexibility_trial.md)).
+6. Round 2 of the trial, six more protocols: all run on the RTL, gate level pending
+   ([flexibility_trial_2.md](flexibility_trial_2.md)).
 
 The RTL is frozen. A protocol that would need a hardware change is documented here with
 the reason.
