@@ -431,7 +431,7 @@ def test_flush_tx_empty_fifo_writes_nothing():
 
 
 def test_flush_tx_refuses_running_sm():
-    chip = IssChip()
+    chip = FakeChip()
     emu = pe.ProtoEmu(chip)
     emu.start(3)
     with pytest.raises(pe.ProtoEmuError, match="SM 3 is running"):
