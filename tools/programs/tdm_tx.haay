@@ -1,0 +1,32 @@
+; tdm_tx.haay - TDM audio transmitter: bit clock, frame sync and data. 9 words.
+;
+; One host word is one 16-bit slot. For each bit the host gives the level of the frame sync
+; and of the data line, so the place and length of the sync pulse, the number of slots and
+; their order are choices of the host (test/common/models/tdm.py builds 8 slots). The program
+; adds the bit clock: sync and data change on its falling edge, the receiver samples them on
+; the rising edge.
+;
+; Configuration: three pins in a row, CLK, SYNC, DATA.
+;   PINCTRL:  SET group = CLK..DATA   (set_base = CLK, set_count = 3: only for the start)
+;             OUT group = SYNC, DATA  (out_base = CLK + 1, out_count = 2, out_shiftdir = 0)
+;   EXECCTRL: side_base = CLK
+; One bit is 4 ticks (2 low, 2 high): at 40 MHz, CLKDIV 9 + 196/256 gives a bit clock of
+; 1.024 MHz, that is 8 slots of 16 bits at 8 kHz.
+;
+; Host word: bit 2k = SYNC, bit 2k + 1 = DATA during clock k of the slot (k = 0 first).
+; The words must follow without a gap (one every 15.6 us at 1.024 MHz): while the TX FIFO is
+; empty the clock stops high.
+
+.side_set 1
+        set pins, 0 side 1      ; clock high, sync and data low
+        set pindirs, 0b111 side 1
+        set x, 14 side 1
+        pull block side 1
+.wrap_target
+bit:
+        out pins, 2 side 0 [1]  ; bits 0..14: clock falls, sync and data change
+        jmp x--, bit side 1 [1] ; clock rises
+        out pins, 2 side 0 [1]  ; bit 15
+        set x, 14 side 1        ; its high half reloads the counter
+        pull block side 1       ; and takes the next slot
+.wrap

@@ -1506,3 +1506,47 @@ async def test_em4100_tag_via_spi(dut):
     dut._log.info(f"EM4100: {[f'{t:010X}' for t in got]}")
     assert got == [tag] * 4
     assert line.errors == [], line.errors
+
+
+# ======================================================================
+# TDM audio (flexibility trial, round 2): tdm_tx.haay, 8 slots of 16 bits at 8 kHz
+# ======================================================================
+from models import tdm                                                   # noqa: E402
+
+
+async def tdm_pads(dut, line):
+    """uo_out[0] = CLK, [1] = SYNC, [2] = DATA; recorded on every change of uo_out."""
+    while True:
+        uo = int(dut.uo_out.value)
+        line.step(get_sim_time(unit="ns"), uo & 1, (uo >> 1) & 1, (uo >> 2) & 1)
+        await dut.uo_out.value_change
+
+
+@cocotb.test(timeout_time=20, timeout_unit="ms")
+async def test_tdm_via_spi(dut):
+    """TDM audio, whole chip, 1.024 MHz bit clock: the host writes four frames of eight slots
+    over SPI, one word per 15.6 us, without a gap. The model checks the clock, the sync pulses
+    and every sample. The three pins are written to sigrok_out/tdm_system.vcd for
+    tools/sigrok_decode.sh."""
+    frames = [(0x8001, 0x7FFE, 0x1234, 0xABCD, 0xFFFF, 0x0000, 0xDEAD, 0x0F0F),
+              (0x0000, 0xFFFF, 0x5555, 0xAAAA, 0x0001, 0x8000, 0xBEEF, 0xF0F0),
+              tuple(0x3000 + 0x111 * s for s in range(8)),
+              tuple(0x4000 + 0x111 * s for s in range(8))]
+    line = tdm.TdmLine()
+    host = await start(dut)
+    prog = program("tdm_tx.haay")
+    pinctrl = pack_pinctrl_v1(out_base=1, out_count=2, set_base=0, set_count=3, shiftdir=0)
+    cocotb.start_soon(tdm_pads(dut, line))
+    await configure(host, prog, {0: (pack_clkdiv(*tdm.CLKDIV), pinctrl)})      # side_base = 0
+    await send_paced(dut, host, 0, tdm.build(frames), 50)
+    await ClockCycles(dut.clk, 6 * 625)                  # 4 words in the FIFO, one running
+    assert not tx_overflow(await host.reg_read(REG_STATUS), 0)
+    t0 = line.edges["clk"][0][0]
+    end = (get_sim_time(unit="ns"), 1)                   # the clock stopped high
+    wave = dict(line.edges, clk=line.edges["clk"] + [end])
+    write_vcd(os.path.join(SIGROK_OUT, "tdm_system.vcd"),
+              {k: [(t - t0, v) for t, v in e] for k, e in wave.items()}, timescale_ns=25)
+    got = line.decode()
+    dut._log.info(f"TDM: {len(got)} frames")
+    assert got == frames
+    assert line.errors == [], line.errors

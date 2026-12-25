@@ -53,8 +53,13 @@ case "$name" in
         pd="em4100:data=data:polarity=active-low"
         ann=em4100
         expect="Header|Version/customer: 3|Row parity: OK|Column parity 1: OK|Column parity 4: OK|Stop bit|Tag: 3A5C0F1E27" ;;
+    tdm)
+        in=test/sigrok_out/tdm_system.vcd
+        pd="tdm_audio:clock=clk:frame=sync:data=data:bps=16:channels=8"
+        ann=tdm_audio
+        expect="Channel 1: 8001|Channel 2: 7ffe|Channel 3: 1234|Channel 4: abcd|Channel 5: ffff|Channel 6: 0000|Channel 7: dead|Channel 8: 0f0f|Channel 1: 0000|Channel 2: ffff|Channel 3: 5555|Channel 4: aaaa|Channel 5: 0001|Channel 6: 8000|Channel 7: beef|Channel 8: f0f0|Channel 1: 3000|Channel 2: 3111|Channel 3: 3222|Channel 4: 3333|Channel 5: 3444|Channel 6: 3555|Channel 7: 3666|Channel 8: 3777|Channel 1: 4000|Channel 2: 4111|Channel 3: 4222|Channel 4: 4333|Channel 5: 4444|Channel 6: 4555|Channel 7: 4666|Channel 8: 4777" ;;
     *)
-        echo "usage: $0 nec|i2s|spdif|mdio|lin|nes|rc6|em4100" >&2
+        echo "usage: $0 nec|i2s|spdif|mdio|lin|nes|rc6|em4100|tdm" >&2
         exit 2 ;;
 esac
 mkdir -p docs/trial
