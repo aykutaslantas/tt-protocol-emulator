@@ -81,7 +81,7 @@ that only showed up on hardware.
 | The nine protocols were not our choice | Lists and rules were committed before the draw; [round 1](docs/flexibility_trial.md) and [round 2](docs/flexibility_trial_2.md) name the public random numbers, and [`tools/trial_draw_2.py`](tools/trial_draw_2.py) repeats the second draw |
 | Someone else's decoders read them | Logs of sigrok's decoders in [`docs/trial/`](docs/trial) |
 | RTL and simulator agree on every clock | [`test/lockstep/`](test/lockstep) compares them on random programs |
-| The tests catch mistakes | Each trial protocol is also tested with broken words or a broken program, which must fail |
+| The tests catch mistakes | Broken designs and programs must make a test fail: [the list](docs/verification.md#mutation-tests), and what we learned when one did not |
 | FIFOs, SPI interface and instruction behaviour are proved | [formal.md](docs/formal.md) |
 | The layout meets timing | Setup slack +7.32 ns at the slow corner; DRC, LVS and antenna checks clean ([write-up](docs/writeup.md)) |
 | What it cannot do | USB device, 10BASE-T and CAN receive, with the reasons, in [protocols.md](docs/protocols.md) |
@@ -108,7 +108,8 @@ data ([host.md](docs/host.md)).
 ## Read more
 
 [The write-up](docs/writeup.md) is the place to start: design, evidence and limits in one
-document. Behind it are the [instruction set](docs/isa.md), the
+document. Behind it are [verification](docs/verification.md), [design notes](docs/design.md),
+the [instruction set](docs/isa.md), the
 [assembler and example programs](docs/assembler.md), the [simulator](docs/iss.md), the
 [host interface](docs/host.md) and the [datasheet page](docs/info.md).
 

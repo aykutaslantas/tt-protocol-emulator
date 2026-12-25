@@ -1,0 +1,100 @@
+# Design notes
+
+The structure of the chip, what differs from the RP2040's PIO and why, and the physical design
+experiments. The short version is in the [write-up](writeup.md); the exact behaviour of every
+instruction is in [isa.md](isa.md).
+
+## Architecture
+
+```
+            RP2350 (TT board)
+                 │ SPI mode 0 (CS, SCK, MOSI, MISO)
+        ┌────────▼─────────┐
+        │ spi_slave +      │  IMEM_WRITE, REG_WRITE/READ,
+        │ host_ctrl        │  TX_BYTES/WORDS, RX_READ
+        └──┬─────────┬─────┘
+           │ imem    │ config, FIFOs
+   ┌───────▼───┐  ┌──▼────────────────────────────────┐
+   │ 64 x 16   │  │ SM0  SM1  SM2  SM3                │
+   │ shared    ├──► each: pc, x, OSR, ISR, CLKDIV,    │
+   │ imem      │  │ TX FIFO 4x32, RX FIFO 4x32        │
+   └───────────┘  └──┬───────────────────────┬────────┘
+       24-bit cycle  │ pins out / pindirs    │ pins in
+       counter ──────┘ (merged, registered)  │ (2-flop sync)
+                         uo_out, uio      ui_in, uio
+```
+
+**State machine.** A program counter, one 32-bit scratch register `x`, an output shift
+register fed from the TX FIFO, an input shift register that goes to the RX FIFO, and a
+fractional clock divider (16.8). One instruction per tick, plus up to 15 delay ticks.
+
+**ISA (16-bit).**
+
+| Instruction | What it does |
+|---|---|
+| `jmp [cond,] target` | always, `x--`, `!x`, `pin` |
+| `wait 0/1 pin n` | stall until an input pin has a level |
+| `in src, n` | shift n bits into the ISR from pins, `x`, zeros or the cycle counter (`cnt`) |
+| `out dest, n` | shift n bits out of the OSR to pins, `x` or pin directions |
+| `push` / `pull` | to the RX FIFO / from the TX FIFO, blocking or not |
+| `set dest, value` | pins, `x` or pin directions, 5-bit value |
+| `[delay]`, `side value` | delay ticks; side-set of up to 2 pins in the same field |
+
+Wrap (`EXECCTRL`) closes a loop with no `jmp` and no tick.
+
+**Pins.** Every input has a 2-flop synchronizer; its 2-clock latency is part of the ISA
+and modelled in the ISS. Outputs are registered, so they do not glitch. When several SMs
+drive one pin, the highest-numbered SM that writes it wins. Open-drain buses (I2C, 1-Wire,
+CEC, PS/2) drive 0 and switch the direction.
+
+**Host interface.** SPI mode 0 with five commands. 32-bit register writes are atomic;
+STATUS clears with write-1-to-clear. A MicroPython library (`host/`) wraps it and is
+tested against the whole simulated chip.
+
+## What we changed from PIO
+
+The challenge names the RP2040 PIO as inspiration. We kept its core idea: small state
+machines with shift registers and FIFOs, exact timing, and the host doing the heavy work.
+We changed what does not fit a few tiles behind an SPI link.
+
+| | RP2040 PIO | This design | Why |
+|---|---|---|---|
+| Instruction memory | 32 words per block, shared by 4 SMs | 64 words shared by 4 SMs | The required protocols (UART TX and RX, SPI, I2C) fit at once |
+| Scratch registers | X, Y, and `mov` | `x` only | Area and timing. Programs count with `x` and take the rest from the host word |
+| Autopush / autopull | yes | no | Explicit `push` / `pull`: fewer modes to verify. The 4-word FIFOs and the SPI poll rate are the real limit |
+| Time stamps | no shared counter | 24-bit cycle counter, read with `in cnt`, the same for all SMs | Pulse widths, frequency, and a sniffer whose words from several SMs can be merged by time |
+| Side-set | up to 5 bits | up to 2 pins, optional per instruction, also to pin directions; applied when the instruction issues, also while it stalls | `wait 1 pin SCL side 0` releases SCL and waits for it in one instruction |
+| Stopping an SM | stops execution | optional `release_on_disable` frees the SM's pins | Stopping an SM in the middle of a transfer frees an open-drain bus |
+| Writing programs while running | through the system bus | a defined rule: a running SM keeps a copy of its current word; other writes take effect at once | Loading a program for one SM while the others keep running. Covered by the lockstep test |
+| Host | system bus and DMA | SPI from the RP2350 | The Tiny Tapeout board. It limits streaming protocols ([protocols.md](protocols.md)) |
+
+## Timing experiments
+
+| Corner | Setup slack at 40 MHz | fmax reported by the flow |
+|---|---|---|
+| slow | +7.323 ns | 56.57 MHz |
+| typical | +13.807 ns | 89.34 MHz |
+| fast | +14.453 ns | 135.42 MHz |
+
+Hold: +0.071 ns at the fast corner, with LibreLane 3.1.0. With 3.1.0rc1 the same netlist gave
++7.354 ns at the slow corner, so tool versions move these numbers by tens of picoseconds. The
+layout has 41 134 standard cells and 3455 flip-flops at 50.6 % utilization, and the flow reports
+11.34 mW at the typical corner. 40 MHz is the RP2350's 120 MHz divided by 3.
+
+**Tried and reverted (each measured):**
+
+| Change | Effect |
+|---|---|
+| Registered input path | −6.5 ns, 620 violations |
+| 32-bit `EXECCTRL` storage | −4.4 ns, routing congestion |
+| Placement density 55 % | −7.9 ns |
+| Shared shifter | more congestion |
+| 60 MHz on the same flow | fails timing |
+
+## Tolerances
+
+| Protocol | Measured in simulation |
+|---|---|
+| UART receive | works from −4.5 % to +3.5 % baud error, also with back-to-back frames |
+| SPI | the slave may change its output up to 25 ns after the clock edge at CLKDIV 1, 125 ns at 2, 875 ns at 8 |
+| WS2812 | 45 clocks per bit, exact at the pad |
