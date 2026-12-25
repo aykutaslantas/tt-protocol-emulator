@@ -1,0 +1,7 @@
+# sigrok-cli 0.7.2
+# sigrok-cli -I vcd -i test/sigrok_out/nes_system.vcd -P spi:clk=clk:miso=data:cs=latch:cpol=1:cpha=0,nes_gamepad -A nes_gamepad
+nes_gamepad-1: A
+nes_gamepad-1: B + Start
+nes_gamepad-1: East
+nes_gamepad-1: Select + North + West
+nes_gamepad-1: No button is pressed

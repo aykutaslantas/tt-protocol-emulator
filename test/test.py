@@ -1387,3 +1387,51 @@ async def test_lin_master_via_spi(dut):
         t0 = bus.edges[0][0]
         edges = [(t - t0, v) for t, v in bus.edges + [(get_sim_time(unit="ns"), 1)]]
         write_vcd(os.path.join(SIGROK_OUT, "lin_system.vcd"), {"bus": edges}, timescale_ns=100)
+
+
+from models import nes                                                      # noqa: E402
+
+NES_LATCH, NES_CLK, NES_DATA = 0, 1, 8                # uo_out[0], uo_out[1], uio[0]
+
+
+async def nes_pads(dut, pad, trace):
+    """Every clock: LATCH and CLK to the pad, DATA to uio_in[0]; the changes of the three
+    wires go to trace."""
+    prev = (None, None, None)
+    while True:
+        t = get_sim_time(unit="ns")
+        out = int(dut.uo_out.value)
+        latch, clk = (out >> NES_LATCH) & 1, (out >> NES_CLK) & 1
+        data = pad.step(t, latch, clk)
+        dut.uio_in.value = data
+        for name, old, new in zip(("latch", "clk", "data"), prev, (latch, clk, data)):
+            if new != old:
+                trace[name].append((t, new))
+        prev = (latch, clk, data)
+        await FallingEdge(dut.clk)
+
+
+@cocotb.test(timeout_time=20, timeout_unit="ms")
+async def test_nes_via_spi(dut):
+    """NES controller, whole chip: five reads with different button states. The three wires
+    are written to sigrok_out/nes_system.vcd for tools/sigrok_decode.sh."""
+    states = [{"A"}, {"B", "Start"}, {"Right"}, {"Up", "Left", "Select"}, set()]
+    pad = nes.NesPad(states)
+    trace = {"latch": [], "clk": [], "data": []}
+    host = await start(dut)
+    pinctrl = pack_pinctrl_v1(out_base=0, out_count=0, set_base=NES_LATCH, set_count=2,
+                              shiftdir=0, in_base=NES_DATA, in_shiftdir=0)
+    await configure(host, program("nes_pad.haay"), {0: (pack_clkdiv(nes.CLKDIV), pinctrl)})
+    cocotb.start_soon(nes_pads(dut, pad, trace))
+    words = await transact(host, 0, [0] * len(states), len(states))
+    await ClockCycles(dut.clk, 400)
+    dut._log.info(f"NES: {[sorted(nes.buttons(w)) for w in words]}")
+    # the waveform starts 1 us before the first LATCH pulse, CLK idle
+    t0 = next(t for t, v in trace["latch"] if v) - 1000
+    wave = {}
+    for name, edges in trace.items():
+        before = [v for t, v in edges if t <= t0]
+        wave[name] = [(0, before[-1])] + [(t - t0, v) for t, v in edges if t > t0]
+    write_vcd(os.path.join(SIGROK_OUT, "nes_system.vcd"), wave, timescale_ns=25)
+    assert [nes.buttons(w) for w in words] == states
+    assert pad.check() == [], pad.check()
