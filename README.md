@@ -1,75 +1,116 @@
 ![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
 
-# Protocol Emulator
+# Protocol emulator
 
-A programmable I/O chip for Tiny Tapeout (IHP sg13cmos5l, 8x4 tiles, 40 MHz). Four small
-state machines share a 64-word instruction memory and drive the pins cycle by cycle. A
-host loads programs over SPI; a new protocol is a new program, not a new chip.
+A small chip that learns serial protocols as programs. Load a few instructions over SPI and its
+pins speak UART, I2C, a TV remote's infrared code or an RFID tag's.
 
-**Start here: [the write-up](docs/writeup.md)** (about 15 minutes). It covers the design,
-the evidence for each protocol, verification, the FPGA run and the limits.
+We froze its RTL on 9 December. Then a public random number picked nine
+protocols for it, from lists we had committed before the draw. All nine run on the frozen
+chip, and four of the last six needed no new program, only other data.
 
-## At a glance
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/nine-dark.svg">
+  <img src="docs/img/nine-light.svg" width="100%" alt="Pin waveforms of the nine protocols drawn by lot. New instructions needed: NEC 9, S/PDIF 9, I2S 24, EM4100 0, RC-6 0, NES controller 11, TDM audio 9, LIN 0, MDIO 0.">
+</picture>
+</p>
 
-- **Protocols:** UART, SPI (modes 0-3), I2C (100 and 400 kHz), 1-Wire, WS2812, HDMI-CEC,
-  PS/2, JTAG, SWD, CAN TX, NEC and RC-6 infrared, I2S, S/PDIF, TDM audio, MDIO, LIN master,
-  NES controller and EM4100, plus pulse measurement and a time-stamped bus sniffer.
-  19 protocols, 26 programs, 7 to 26 instructions each.
-- **Flexible after the freeze:** the RTL was frozen on 9 December; SPI modes 1-3, I2C
-  Fast-mode, PS/2, JTAG, SWD and CAN TX were added afterwards as programs only.
-- **Nine protocols drawn by lot:** a public random number picked them from lists committed in
-  advance, in two rounds ([round 1](docs/flexibility_trial.md),
-  [round 2](docs/flexibility_trial_2.md)). All nine run on the frozen chip in simulation, and
-  sigrok's own decoders read them. Four of the six in round 2 needed no new program.
-- **Verified in layers:** an independent ISS in lockstep with the RTL, device models that
-  check each protocol's specification, whole-chip tests at RTL and gate level, unbounded
-  formal proofs ([formal.md](docs/formal.md)), netlist equivalence, mutation tests.
-- **Run on real devices:** on a Zybo Z7-20, the unchanged RTL read five I2C sensors and
-  ran four protocols on four state machines at once ([fpga.md](docs/fpga.md)).
-- **Sign-off:** setup slack +7.32 ns at the slow corner, DRC / LVS / antenna clean,
-  41 134 cells, 11.3 mW.
+These are the waveforms the programs in this repository put on the pins, computed with our
+instruction-set simulator. The same programs run on the RTL of the whole chip, and sigrok's
+decoders, which we did not write, read the results. The nine have been simulated, not yet
+connected to real devices. Rules, draws and limits:
+[round 1](docs/flexibility_trial.md), [round 2](docs/flexibility_trial_2.md).
 
-## Documents
+## The chip
 
-| Document | Contents |
-|---|---|
-| [writeup.md](docs/writeup.md) | The submission write-up |
-| [info.md](docs/info.md) | Datasheet: pinout, how to test |
-| [isa.md](docs/isa.md) | Instruction set and timing contract |
-| [host.md](docs/host.md) | SPI host interface and the MicroPython library |
-| [assembler.md](docs/assembler.md) | Assembler and the example programs |
-| [iss.md](docs/iss.md) | Instruction-set simulator |
-| [protocols.md](docs/protocols.md) | Every protocol, its evidence tier and the analysis of the ones out of reach |
-| [formal.md](docs/formal.md) | Formal proofs and netlist equivalence |
-| [fpga.md](docs/fpga.md) | FPGA prototype, measurements and captures |
-| [flexibility_trial.md](docs/flexibility_trial.md) | Rules, draw and results of the random protocol trial, round 1 |
-| [flexibility_trial_2.md](docs/flexibility_trial_2.md) | Round 2: six more protocols |
+Four small state machines share one 64-word instruction memory. A host loads programs over
+SPI and then only moves data; the state machines time every edge on the pins. A new protocol
+is a new program. In all, 26 programs of 7 to 26 instructions cover 19 protocols.
 
-## Try it
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/chip-dark.svg">
+  <img src="docs/img/chip-light.svg" width="100%" alt="UART transmit, UART receive, SPI master and I2C master fill 63 of the 64 words of instruction memory. Each runs on its own state machine, and their pins are active at the same time.">
+</picture>
+</p>
 
-```sh
-pip install -r test/requirements.txt              # cocotb; Icarus Verilog must be installed
-python -m pytest tools/tests host/tests           # assembler, ISS, programs
-make -C test                                      # whole chip through its SPI interface
-make -C formal                                    # formal proofs (OSS CAD Suite in PATH)
-python tools/asm.py -f module tools/programs/uart_tx.haay -o uart_tx.py   # assemble a program
+The squares are the real machine code, one row per instruction, filled for a 1. The waveforms
+come from the simulation of the finished layout's netlist, with the three protocols the
+competition requires running at the same time.
+
+The design targets IHP's 130 nm process through Tiny Tapeout: 8x4 tiles, 40 MHz, 1 377 lines
+of Verilog.
+
+## A protocol in five instructions
+
+This is the whole loop that sends eight channels of TDM audio:
+
+```
+bit:
+    out pins, 2   side 0 [1]    ; sync and data change, clock low
+    jmp x--, bit  side 1 [1]    ; clock high, next bit
+    out pins, 2   side 0 [1]    ; last bit of the channel
+    set x, 14     side 1        ; clock high, reload the bit counter
+    pull block    side 1        ; fetch the next channel from the host
 ```
 
-On hardware, the library in [host/](host) runs on the RP2350 of the Tiny Tapeout board;
-[host.md](docs/host.md) shows how to load a program and move data.
+`side` sets the clock pin in the same tick as the instruction, and `[1]` waits one tick more.
+Every bit therefore takes four ticks, also across the reload:
 
-## Repository
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/loop-dark.svg">
+  <img src="docs/img/loop-light.svg" width="100%" alt="Timeline of the loop: out keeps the clock low for two ticks, jmp or set and pull keep it high for two ticks.">
+</picture>
+</p>
 
-| Folder | Contents |
+## On real hardware
+
+<p><img src="docs/img/bench.jpg" width="100%" alt="Zybo Z7-20 FPGA board wired to an ST sensor board on a breadboard, with a logic analyzer in front."></p>
+
+The same RTL runs on a Zybo Z7-20 FPGA board. It read five I2C sensors on the ST board on the
+left, and ran I2C, SPI, UART transmit and UART receive on the four state machines at once.
+[fpga.md](docs/fpga.md) has the measurements, the logic analyzer captures and four problems
+that only showed up on hardware.
+
+## Check it yourself
+
+| Claim | Evidence |
 |---|---|
-| `src/` | RTL (Verilog), top module `tt_um_aykutaslantas_protoemu` |
-| `tools/` | Assembler, ISS, example programs (`tools/programs/*.haay`) and their tests |
-| `host/` | MicroPython host library and its tests |
-| `test/` | cocotb tests: unit, core, lockstep, whole chip |
-| `formal/` | SymbiYosys proofs and the eqy netlist equivalence check |
-| `fpga/` | Zybo Z7-20 wrapper, build script, bare-metal SPI bridge, demos |
+| The nine protocols were not our choice | Lists and rules were committed before the draw; [round 1](docs/flexibility_trial.md) and [round 2](docs/flexibility_trial_2.md) name the public random numbers, and [`tools/trial_draw_2.py`](tools/trial_draw_2.py) repeats the second draw |
+| Someone else's decoders read them | Logs of sigrok's decoders in [`docs/trial/`](docs/trial) |
+| RTL and simulator agree on every clock | [`test/lockstep/`](test/lockstep) compares them on random programs |
+| The tests catch mistakes | Each trial protocol is also tested with broken words or a broken program, which must fail |
+| FIFOs, SPI interface and instruction behaviour are proved | [formal.md](docs/formal.md) |
+| The layout meets timing | Setup slack +7.32 ns at the slow corner; DRC, LVS and antenna checks clean ([write-up](docs/writeup.md)) |
+| What it cannot do | USB device, 10BASE-T and CAN receive, with the reasons, in [protocols.md](docs/protocols.md) |
 
-## Team
+## Protocols
 
-Aykut İsmet Aslantaş and Hayrunisa İçlek, for the Jane Street × Tiny Tapeout Protocol
-Emulator competition. Licensed under Apache 2.0.
+UART, SPI modes 0 to 3, I2C at 100 and 400 kHz, 1-Wire, WS2812, HDMI-CEC, PS/2, JTAG, SWD, CAN
+transmit, NEC and RC-6 infrared, I2S, S/PDIF, TDM audio, MDIO, LIN master, NES controller and
+EM4100. Two more programs measure pulses and time-stamp the bytes on a UART line.
+[protocols.md](docs/protocols.md) lists the evidence for each.
+
+## Run it
+
+```sh
+pip install -r test/requirements.txt      # cocotb; Icarus Verilog must be installed
+python -m pytest tools/tests host/tests   # assembler, simulator, programs
+make -C test                              # the whole chip through its SPI interface
+make -C formal                            # proofs (OSS CAD Suite in PATH)
+```
+
+On the Tiny Tapeout board, the MicroPython library in [`host/`](host) loads programs and moves
+data ([host.md](docs/host.md)).
+
+## Read more
+
+[The write-up](docs/writeup.md) is the place to start: design, evidence and limits in one
+document. Behind it are the [instruction set](docs/isa.md), the
+[assembler and example programs](docs/assembler.md), the [simulator](docs/iss.md), the
+[host interface](docs/host.md) and the [datasheet page](docs/info.md).
+
+Made by Aykut İsmet Aslantaş and Hayrunisa İçlek for the Jane Street and Tiny Tapeout Protocol
+Emulator competition. Apache 2.0.
