@@ -42,8 +42,13 @@ case "$name" in
         pd="uart:rx=bus:baudrate=19200,lin:version=2"
         ann=lin
         expect="Break condition|ID: 10 Parity: 1 (ok)|Data: 0x12|Data: 0x34|Checksum: 0x69|ID: 2A Parity: 1 (ok)|Data: 0x00|Data: 0xFF|Data: 0x55|Data: 0xA5|Checksum: 0x9A" ;;
+    rc6)
+        in=test/sigrok_out/rc6_system.vcd
+        pd="ir_rc6:ir=ir:polarity=active-high"
+        ann=ir_rc6
+        expect="Synchronisation|Startbit|Field: 0|Toggle: 0|Address: 5A|Data: 3C|Toggle: 1|Address: C3|Data: 0F" ;;
     *)
-        echo "usage: $0 nec|i2s|spdif|mdio|lin|nes" >&2
+        echo "usage: $0 nec|i2s|spdif|mdio|lin|nes|rc6" >&2
         exit 2 ;;
 esac
 mkdir -p docs/trial

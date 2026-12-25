@@ -216,7 +216,7 @@ CLKDIV settings it needs and the format of the data the host exchanges with it.
 | `i2s_tx.haay` | I2S transmitter: one host word per 16-bit stereo frame; BCLK, LRCLK and SD in standard I2S (48 kHz at CLKDIV 4 + 87/256) | 24 |
 | `spdif_tx.haay` | S/PDIF transmitter: a fixed-rate half-cell stream, 32 per host word; the host builds the biphase-mark subframes (32 kHz at CLKDIV 4 + 226/256) | 9 |
 | `nes_pad.haay` | NES controller host: latch pulse and eight clocks, the eight buttons in one RX word (83 kHz at CLKDIV 40) | 11 |
-| `nec_tx.haay` | Infrared remote transmit: one host word per (mark, space) pair; 38 kHz carrier with 1/3 duty at CLKDIV 350 + 225/256 (flexibility trial) | 9 |
+| `nec_tx.haay` | Infrared remote transmit: one host word per (mark, space) pair; 38 kHz carrier with 1/3 duty at CLKDIV 350 + 225/256 (flexibility trial). Also sends RC-6 (36 kHz at CLKDIV 370 + 95/256) | 9 |
 | `cec.haay` | HDMI-CEC initiator: start bit, data blocks with EOM and ACK | 20 |
 | `uart_tx_wrap.haay` | `uart_tx.haay` with wrap instead of the closing `jmp` (one tick less per byte) | 10 |
 | `uart_rx_wrap.haay` | `uart_rx.haay` with wrap instead of the copied loop start ([isa.md](isa.md) Section 10.5). Also reads the LIN bus | 10 |
