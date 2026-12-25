@@ -299,7 +299,7 @@ async def test_spi_flash_via_spi(dut):
     slave = SPISlave()
     words = spi_xfer([0x02, 0x10, 0xDE, 0xAD]) + spi_xfer([0x03, 0x10, 0x00, 0x00])
     rx, stats = await run_spi_system(dut, words, 8, slave, clkdiv=2)
-    dut._log.info(f"MISO: {[hex(b) for b in rx]}  CS pencereleri: {slave.transactions}")
+    dut._log.info(f"MISO: {[hex(b) for b in rx]}  CS windows: {slave.transactions}")
     assert slave.transactions == [[0x02, 0x10, 0xDE, 0xAD], [0x03, 0x10, 0x00, 0x00]]
     assert bytes(slave.mem[0x10:0x12]) == b"\xde\xad"
     assert rx[6:8] == [0xDE, 0xAD], [hex(b) for b in rx]
@@ -723,7 +723,7 @@ async def concurrent_pads(dut, flash, eeprom, mon, timing, line, trace):
         cs, sck = uio(SPI_CS, 1), uio(SPI_SCK, 0)
         mosi, tx = (out >> SPI_MOSI) & 1, (out >> CONC_TX) & 1
         for b in (sda_b, scl_b):
-            assert not ((oe >> b) & 1 and (uo >> b) & 1), f"uio[{b}] 1'e suruluyor"
+            assert not ((oe >> b) & 1 and (uo >> b) & 1), f"uio[{b}] is driven to 1"
         sda = 0 if (oe >> sda_b) & 1 or eeprom.sda_low else 1
         scl = 0 if (oe >> scl_b) & 1 or eeprom.scl_low else 1
         dut.uio_in.value = ((flash.miso << (SPI_MISO - 8)) | (sda << sda_b) | (scl << scl_b)
@@ -895,7 +895,7 @@ async def ps2_pads(dut, dev):
     while True:
         oe, uo = int(dut.uio_oe.value), int(dut.uio_out.value)
         for b in (bd, bc):
-            assert not ((oe >> b) & 1 and (uo >> b) & 1), f"uio[{b}] 1'e suruluyor"
+            assert not ((oe >> b) & 1 and (uo >> b) & 1), f"uio[{b}] is driven to 1"
         clk = 0 if (oe >> bc) & 1 or pull_clk else 1
         data = 0 if (oe >> bd) & 1 or pull_data else 1
         dut.uio_in.value = (data << bd) | (clk << bc)

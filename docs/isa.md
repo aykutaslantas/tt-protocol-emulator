@@ -289,6 +289,14 @@ SM register: the pads change on the clock after the CTRL write, through the outp
 of Section 3.7. A protocol on shared lines, such as I2C, can set the bit so that stopping
 the SM releases the bus.
 
+The FIFOs do not depend on `en`: words that a stopped program did not take stay in the TX FIFO,
+and the next program on that SM takes them first. The host can read the RX FIFO empty, but no
+command clears a TX FIFO, and a reset of the chip clears everything. To empty one TX FIFO, let
+the SM run the single instruction `pull block`, wrapped to itself, until STATUS shows
+`tx_empty`, then disable it. While it runs, `release_on_disable` has no effect and the pins in
+its groups are driven again as `pindirs` says; on a shared line, configure it without OUT, SET
+and side-set groups. The host library does this in `flush_tx()` ([host.md](host.md)).
+
 ### 3.7 Pin timing at the chip boundary
 
 The latencies in this section are part of the ISA: they are fixed, identical for every SM

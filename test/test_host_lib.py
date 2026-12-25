@@ -297,6 +297,59 @@ async def test_lib_spi_flash(dut):
     assert stats["edges"] == 64
 
 
+@cocotb.test(timeout_time=5, timeout_unit="ms")
+async def test_lib_flush_tx(dut):
+    """flush_tx(): two UART transmitters share one program. SM0 is stopped, gets four words it must
+    not send, is flushed and started again: only the new bytes appear on uo_out[0], and the
+    line stays idle until then. SM1 sends on uo_out[1] meanwhile and loses nothing."""
+    emu = await start(dut)
+    mod = module("uart_tx_wrap")
+    baud0, baud1 = 1_250_000, 125_000
+
+    @bridge
+    def run():
+        emu.load(mod)
+        tx0 = pp.UartTx(emu, 0, mod, pin=0, baud=baud0)
+        tx1 = pp.UartTx(emu, 1, mod, pin=1, baud=baud1)
+        emu.start(0, 1)
+        emu.stop(0)                                          # idle, the line is held at 1
+        emu.tx_bytes(0, b"old!")
+        tx1.write(b"other SM")
+        before = emu.status()
+        emu.flush_tx(0, 63)                                  # word 63 is free
+        after = emu.status()
+        emu.start(0)
+        tx0.write(b"new")
+        return before, after
+
+    async def receiver(bit, baud, n):
+        """n bytes; no limit on the idle time before a byte."""
+        def line():
+            return (int(dut.uo_out.value) >> bit) & 1
+
+        clocks, out = round(CLK_HZ / baud), bytearray()
+        while not line():                                    # until the program drives the line
+            await FallingEdge(dut.clk)
+        for _ in range(n):
+            while line():
+                await FallingEdge(dut.clk)
+            await ClockCycles(dut.clk, clocks // 2)
+            value = 0
+            for i in range(9):                               # 8 data bits, stop bit
+                await ClockCycles(dut.clk, clocks)
+                value |= line() << i
+            assert value >> 8, f"uo_out[{bit}]: stop bit is 0"
+            out.append(value & 0xFF)
+        return bytes(out)
+
+    lines = [cocotb.start_soon(receiver(0, baud0, 3)), cocotb.start_soon(receiver(1, baud1, 8))]
+    before, after = await run()
+    assert ph.tx_full(before, 0) and ph.tx_empty(after, 0), f"{before:#010x} {after:#010x}"
+    got = [await line for line in lines]
+    dut._log.info(f"uo_out[0]: {got[0]!r}, uo_out[1]: {got[1]!r}")
+    assert got == [b"new", b"other SM"]
+
+
 @cocotb.test(timeout_time=3, timeout_unit="ms")
 async def test_lib_i2c_eeprom_400khz(dut):
     """I2cMaster, i2c_master_v2.haay, 400 kHz: probe, write, read with repeated START, write to

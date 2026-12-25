@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "test" / "common"))
 
 import asm                                                    # noqa: E402
+import iss                                                    # noqa: E402
 import protoemu_host as pe                                    # noqa: E402
 from protoemu import pack_pinctrl_v1                          # noqa: E402
 
@@ -308,6 +309,146 @@ def test_clear_overflow_writes_one_to_clear():
     chip.txovf[1] = chip.rxovf[1] = chip.rxovf[2] = 1
     pe.ProtoEmu(chip).clear_overflow(1)
     assert chip.txovf == [0, 0, 0, 0] and chip.rxovf == [0, 0, 1, 0]
+
+
+# ----------------------------------------------------------------------
+# flush_tx: the SMs are the ISS
+# ----------------------------------------------------------------------
+class IssChip(FakeChip):
+    """FakeChip with four SMs of tools/iss.py behind the registers, the instruction memory and the
+    TX FIFOs. After every frame CLOCKS clocks pass. The input pins are all 1."""
+
+    CLOCKS = 50
+
+    def __init__(self):
+        super().__init__()
+        self.sms = [iss.Sm() for _ in range(pe.NSM)]
+        self.pads = [set() for _ in range(pe.NSM)]          # (driven, level) seen, per SM
+
+    def clock(self, n=1):
+        for _ in range(n):
+            for i, sm in enumerate(self.sms):
+                st = sm.step(0xFFFF)
+                self.tx[i] = [None] * st.tx_level
+                self.pads[i].add((st.pad_oe, st.pad_out & st.pad_oe))
+
+    def push_tx(self, n, w):
+        self.sms[n].tx_push(w)
+        self.clock()
+
+    def xfer(self, data):
+        miso = super().xfer(data)
+        for n, sm in enumerate(self.sms):
+            if data[0] == 0x01:
+                sm.imem_write(0, self.imem)
+            elif data[0] == 0x02:
+                sm.enable((self.regs.get(pe.REG_CTRL, 0) >> n) & 1)
+                for reg, write in ((pe.REG_CLKDIV, sm.set_clkdiv), (pe.REG_PINCTRL, sm.set_pinctrl),
+                                   (pe.REG_EXECCTRL, sm.set_execctrl)):
+                    if data[1] == reg(n):
+                        write(self.regs[reg(n)])
+        self.clock(self.CLOCKS)
+        return miso
+
+
+def test_flush_tx_word_matches_assembler():
+    for addr in (0, 17, 63):
+        prog = asm.assemble(".wrap_target\n pull block\n.wrap\n", base=addr)
+        assert prog.words == [pe.INSTR_PULL_BLOCK]
+        assert prog.execctrl_for(0, False) == addr | (addr << 6) | pe.EXECCTRL_WRAP_EN
+
+
+UART_PINS = dict(out_base=0, out_count=1, set_base=0, set_count=1)
+SPI_PINS = dict(out_base=1, out_count=1, set_base=8, set_count=2, out_shiftdir=1, in_base=10,
+                in_shiftdir=1)
+I2C_PINS = dict(out_base=8, out_count=1, set_base=9, set_count=1, out_shiftdir=1, in_base=8,
+                in_shiftdir=1)
+UART_WORDS = [0x55, 0x00, 0xAA, 0x0F]
+SPI_WORDS = [1 << 31, 0xA5 << 24, 0x3C << 24, (0x81 << 24) | (1 << 23)]      # init, three bytes
+I2C_WORDS = [0b1001 << 28, 0xFF << 22, 0x55 << 22, 0b1110 << 28]           # START, bytes, STOP
+
+
+@pytest.mark.parametrize("clocks", [0, 7, 40, 111, 230])
+@pytest.mark.parametrize("name, pins, words, side, release", [
+    ("uart_tx_wrap", UART_PINS, UART_WORDS, 0, False),
+    ("spi_master_v2", SPI_PINS, SPI_WORDS, 8, False),
+    ("i2c_master_fast", I2C_PINS, I2C_WORDS, 0, True),
+])
+def test_flush_tx(name, pins, words, side, release, clocks):
+    """A program is stopped at different moments with words left in the FIFO. After flush_tx() the
+    FIFO is empty and the registers are as before. During the flush the pads do not change:
+    held at their level, or not driven at all with release_on_disable."""
+    chip = IssChip()
+    emu = pe.ProtoEmu(chip, max_polls=20)
+    mod, _ = module(name)
+    emu.load(mod)
+    regs = (pe.clkdiv(4), pe.pinctrl(start_addr=mod.LABELS.get("entry", mod.BASE), **pins),
+            pe.execctrl(mod, side_base=side, release_on_disable=release))
+    emu.configure(1, *regs)
+    emu.start(1)
+    emu.tx_words(1, words)
+    chip.clock(clocks)
+    emu.stop(1)
+    if not chip.tx[1]:
+        emu.tx_words(1, words)
+    assert chip.tx[1]
+
+    chip.pads[1].clear()
+    emu.flush_tx(1, 63)
+    assert chip.tx[1] == []
+    assert len(chip.pads[1]) == 1, chip.pads[1]
+    if release:
+        assert chip.pads[1] == {(0, 0)}
+    assert tuple(emu.reg_read(r(1)) for r in (pe.REG_CLKDIV, pe.REG_PINCTRL,
+                                              pe.REG_EXECCTRL)) == regs
+    assert emu.reg_read(pe.REG_CTRL) == 0
+
+
+def test_flush_tx_leaves_the_other_sms_alone():
+    """SM 0 sends UART bytes; SM 2, same program, is flushed. SM 0's program, registers and
+    FIFO are not touched and it keeps running."""
+    chip = IssChip()
+    emu = pe.ProtoEmu(chip)
+    mod, _ = module("uart_tx_wrap")
+    emu.load(mod)
+    pinctrl = pe.pinctrl(start_addr=mod.LABELS["entry"], **UART_PINS)
+    for sm in (0, 2):
+        emu.configure(sm, pe.clkdiv(100), pinctrl, pe.execctrl(mod))
+    emu.start(0)
+    emu.send(0, b"abcd")
+    emu.send(2, b"wxyz")
+    level = len(chip.tx[0])
+    emu.flush_tx(2, 63)
+    assert chip.tx[2] == [] and 0 < level and len(chip.tx[0]) in (level, level - 1)
+    assert emu.reg_read(pe.REG_CTRL) == 0b0001
+    assert chip.imem[:len(mod.WORDS)] == list(mod.WORDS)
+
+
+def test_flush_tx_empty_fifo_writes_nothing():
+    chip = IssChip()
+    pe.ProtoEmu(chip).flush_tx(0, 63)
+    assert all(f[0] == pe.CMD_REG_READ for f in chip.frames)
+
+
+def test_flush_tx_refuses_running_sm():
+    chip = FakeChip()
+    emu = pe.ProtoEmu(chip)
+    emu.start(3)
+    with pytest.raises(pe.ProtoEmuError, match="SM 3 is running"):
+        emu.flush_tx(3, 63)
+
+
+def test_flush_tx_gives_up_and_restores():
+    """A chip whose SMs never take a word: an error, with the SM stopped and its registers back."""
+    chip = FakeChip()
+    emu = pe.ProtoEmu(chip, max_polls=10)
+    regs = (pe.clkdiv(9), pe.pinctrl(**UART_PINS), 0)
+    emu.configure(0, *regs)
+    emu.tx_bytes(0, b"x")
+    with pytest.raises(pe.ProtoEmuError, match="not empty"):
+        emu.flush_tx(0, 5)
+    assert chip.regs[pe.REG_CTRL] == 0
+    assert tuple(chip.regs[r(0)] for r in (pe.REG_CLKDIV, pe.REG_PINCTRL, pe.REG_EXECCTRL)) == regs
 
 
 # ----------------------------------------------------------------------

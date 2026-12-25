@@ -132,7 +132,12 @@ def pinctrl(out_base=0, out_count=0, set_base=0, set_count=0, out_shiftdir=0,
             | (jmp_pin << 27) | (in_shiftdir << 31))
 
 
+EXECCTRL_WRAP_EN = 1 << 12
+EXECCTRL_SIDE_COUNT = 3 << 17
+EXECCTRL_SIDE_OPT = 1 << 20
 EXECCTRL_RELEASE_ON_DISABLE = 1 << 21
+
+INSTR_PULL_BLOCK = 0x4040       # pull block (isa.md 5.5), used by flush_tx()
 
 
 def execctrl(program, side_base=0, release_on_disable=False):
@@ -254,6 +259,45 @@ class ProtoEmu:
     def clear_overflow(self, sm):
         """TX and RX overflow bits: cleared by writing 1."""
         self.reg_write(REG_STATUS, (1 << (8 + sm)) | (1 << (20 + sm)))
+
+    def flush_tx(self, sm, addr):
+        """Empties the TX FIFO of a stopped SM. The chip has no command for this: a word that a
+        stopped program did not take stays, and the next program would take it as its first.
+        The SM runs one instruction at addr, 'pull block' wrapped to itself, until the FIFO is
+        empty; then its registers are restored. The other SMs keep running.
+        addr: a free instruction word, or one of a program that no SM is running; the old
+        word is lost (the memory cannot be read back), so load that program again.
+        Pins: with release_on_disable = 1 the SM drives nothing during the flush, as while it
+        is stopped (a shared bus stays free). With 0 its pins keep their level.
+        osr changes (it holds the last word taken), x and isr do not."""
+        _check("sm", sm, 0, NSM - 1)
+        _check("address", addr, 0, IMEM_WORDS - 1)
+        if (self.reg_read(REG_CTRL) >> sm) & 1:
+            raise ProtoEmuError("SM %d is running: stop it before flush_tx()" % sm)
+        if tx_empty(self.status(), sm):
+            return
+        saved = [self.reg_read(REG_CLKDIV(sm)), self.reg_read(REG_PINCTRL(sm)),
+                 self.reg_read(REG_EXECCTRL(sm))]
+        wrap = addr | (addr << 6) | EXECCTRL_WRAP_EN
+        if saved[2] & EXECCTRL_RELEASE_ON_DISABLE:
+            # no OUT, SET or side-set group: no pin can be driven (isa.md 8.3)
+            pins, ex = 0, wrap | EXECCTRL_RELEASE_ON_DISABLE
+        else:
+            # Same groups, so the same pins stay driven. With side_opt = 1 the instruction has no
+            # side-set (its enable bit is 0) and the side-set pins keep their level too.
+            pins, ex = saved[1] & ~(0x3F << 17), (saved[2] & ~0x1FFF) | wrap
+            if ex & EXECCTRL_SIDE_COUNT:
+                ex |= EXECCTRL_SIDE_OPT
+        self.imem_write(addr, (INSTR_PULL_BLOCK,))
+        self.configure(sm, clkdiv(1), pins | (addr << 17), ex)
+        self.start(sm)
+        polls = 0
+        while not tx_empty(self.status(), sm) and polls <= self.max_polls:
+            polls += 1
+        self.stop(sm)
+        self.configure(sm, *saved)
+        if polls > self.max_polls:
+            raise ProtoEmuError("SM %d: TX FIFO not empty after %d polls" % (sm, polls))
 
     # --- flow control ---
     def send(self, sm, data, words=False):

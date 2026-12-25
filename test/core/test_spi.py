@@ -94,7 +94,7 @@ async def test_spi_write_then_read(dut):
     slave = SPISlave()
     words = spi_xfer([0x02, 0x10, 0xDE, 0xAD]) + spi_xfer([0x03, 0x10, 0x00, 0x00])
     rx, stats = await run_spi(dut, words, 8, slave)
-    dut._log.info(f"MISO: {[hex(b) for b in rx]}  CS pencereleri: {slave.transactions}")
+    dut._log.info(f"MISO: {[hex(b) for b in rx]}  CS windows: {slave.transactions}")
 
     assert slave.transactions == [[0x02, 0x10, 0xDE, 0xAD], [0x03, 0x10, 0x00, 0x00]]
     assert bytes(slave.mem[0x10:0x12]) == b"\xde\xad"
