@@ -3,8 +3,8 @@
 How the design is checked, layer by layer, and what each layer found. The short version is in
 the [write-up](writeup.md).
 
-CI runs 858 tests: 684 for the assembler, the instruction-set simulator, the programs and the host
-library, 134 on the RTL of the blocks and the core (including lockstep), and 40 on the whole chip.
+CI runs 879 tests: 704 for the assembler, the instruction-set simulator, the programs and the host
+library, 134 on the RTL of the blocks and the core (including lockstep), and 41 on the whole chip.
 
 ## Layers
 
@@ -37,7 +37,8 @@ overflow and others).
 **5. Whole chip and gate level.** System tests go through the SPI host interface at the
 Tiny Tapeout pins, as the RP2350 will. The same tests run on the gate-level netlist.
 In the GDS run of 25 December (commit `d04ec59`) all 40 passed, among them the nine protocols of the
-flexibility trial.
+flexibility trial. The 41st, for `flush_tx()` of the host library, was added after that run; its
+gate-level result is pending.
 
 **6. Formal proofs** ([formal.md](formal.md)). SymbiYosys, unbounded, on the RTL as it is.
 Each wrapper writes its expected values independently of the RTL.

@@ -90,6 +90,7 @@ this against the table in that file.
 | `receive(sm, n)` | `03 01`, `3n` | Four words from a full RX FIFO, one from a FIFO that is not empty; RX overflow raises |
 | `transfer(sm, data, n_rx, words=True)` | `03 01`, `3n`, `2n`/`1n` | Send and receive interleaved, for programs with a blocking PUSH (SPI, I2C); never overflows |
 | `clear_overflow(sm)` | `02 01` | Write 1 to clear both overflow flags |
+| `flush_tx(sm, addr)` | `03`, `01`, `02` | Empties the TX FIFO of a stopped SM with one instruction written to `addr` |
 
 Programs with a blocking PUSH (`spi_master`, the I2C programs) stop while their RX FIFO is
 full and then take no more words from the TX FIFO. `send` followed by `receive` therefore
@@ -97,6 +98,12 @@ locks up after four results: use `transfer`, which reads the RX FIFO first after
 STATUS read and then writes the TX FIFO, both safe for the same STATUS value (the RX FIFO
 can only fill and the TX FIFO only empty in between). For SPI, `n_rx` is one less than the
 number of words, because the init word has no answer.
+
+A program that is stopped in the middle of a transfer can leave words in its TX FIFO, and the
+next program would send them. `flush_tx(sm, addr)` removes them while the other SMs keep
+running (isa.md Section 3.6). It needs one instruction word: a free one, or one of a program
+that no SM is running and that is loaded again afterwards. The pins stay as they are while the
+SM is stopped: held at their level, or released with `release_on_disable`.
 
 Register values: `clkdiv(integer, frac)`, `clkdiv_for(clk_hz, tick_hz, up=False)` (nearest
 1/256 clock; `up=True` never ticks faster than `tick_hz`, for limits such as the I2C clock), `pinctrl(...)` (isa.md Section 9.4, all groups empty by default) and

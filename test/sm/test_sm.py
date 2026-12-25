@@ -199,7 +199,7 @@ async def test_set_and_delay(dut):
     assert r, "Pin never changed"
     for value, length in r:
         expected = 4 if value == 1 else 2
-        assert length == expected, f"pin={value} {length} tick surdu, {expected} bekleniyordu"
+        assert length == expected, f"pin={value} lasted {length} ticks, expected {expected}"
 
 
 @cocotb.test()

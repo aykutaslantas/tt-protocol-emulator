@@ -17,7 +17,7 @@ simulation, and in the second round four of the six needed no new program.
 |---|---|
 | Protocols | 19, with 26 programs of 7 to 26 instructions |
 | Drawn by lot after the freeze | 9 of 9 run; the last six within 20 hours of the draw |
-| Tests | 858 in CI, all passing; sigrok's decoders read all nine drawn protocols |
+| Tests | 879 in CI, all passing; sigrok's decoders read all nine drawn protocols |
 | Hardware | the same RTL on an FPGA found five I2C sensors, measured with one of them, and ran four programs at once |
 | Layout | 8x4 tiles of IHP sg13cmos5l, 40 MHz with +7.32 ns setup slack at the slow corner; DRC, LVS and antenna clean |
 
