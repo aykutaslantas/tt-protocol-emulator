@@ -47,8 +47,14 @@ case "$name" in
         pd="ir_rc6:ir=ir:polarity=active-high"
         ann=ir_rc6
         expect="Synchronisation|Startbit|Field: 0|Toggle: 0|Address: 5A|Data: 3C|Toggle: 1|Address: C3|Data: 0F" ;;
+    em4100)
+        in=test/sigrok_out/em4100_system.vcd
+        # active-low: a 1 is a low half, then a high half
+        pd="em4100:data=data:polarity=active-low"
+        ann=em4100
+        expect="Header|Version/customer: 3|Row parity: OK|Column parity 1: OK|Column parity 4: OK|Stop bit|Tag: 3A5C0F1E27" ;;
     *)
-        echo "usage: $0 nec|i2s|spdif|mdio|lin|nes|rc6" >&2
+        echo "usage: $0 nec|i2s|spdif|mdio|lin|nes|rc6|em4100" >&2
         exit 2 ;;
 esac
 mkdir -p docs/trial

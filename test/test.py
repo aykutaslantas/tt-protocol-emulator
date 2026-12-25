@@ -1472,3 +1472,37 @@ async def test_rc6_ir_via_spi(dut):
     dut._log.info(f"RC-6 ({'gate level, CLKDIV 10' if GATE_LEVEL else 'RTL, 36 kHz'}): {got}")
     assert got == frames
     assert line.errors == [], line.errors
+
+
+# ======================================================================
+# EM4100 RFID tag (flexibility trial, round 2): spdif_tx.haay unchanged, 125 kHz / 64
+# ======================================================================
+from models import em4100                                                # noqa: E402
+
+
+@cocotb.test(timeout_time=400, timeout_unit="ms")
+async def test_em4100_tag_via_spi(dut):
+    """EM4100 tag, whole chip, real rate (512 us per bit): the 64-bit code four times without a
+    gap (131 ms). The model checks every pulse, the header, all parity bits and the stop bit.
+    The pin is written to sigrok_out/em4100_system.vcd for tools/sigrok_decode.sh; the decoder
+    completes a code only with the next one, so it reports three.
+    At gate level the same words run 256 times faster (the model scales its times)."""
+    tag = 0x3A5C0F1E27
+    div, bit_ns = ((em4100.FAST, em4100.FAST_BIT_NS) if GATE_LEVEL
+                   else (em4100.CLKDIV, em4100.BIT_NS))
+    line = em4100.TagLine(bit_ns)
+    host = await start(dut)
+    pinctrl = pack_pinctrl_v1(out_base=0, out_count=1, set_base=0, set_count=1, shiftdir=0)
+    await configure(host, program("spdif_tx.haay"), {0: (pack_clkdiv(*div), pinctrl)})
+    cocotb.start_soon(ir_pad(dut, line))                 # records uo_out[0]
+    await send_paced(dut, host, 0, em4100.build(tag, repeat=4), 8 * div[0])
+    await ClockCycles(dut.clk, (64 * 5 + 16) * div[0])   # 4 words in the FIFO, one running
+    assert not tx_overflow(await host.reg_read(REG_STATUS), 0)
+    if not GATE_LEVEL:
+        wave = line.edges + [(get_sim_time(unit="ns"), line.edges[-1][1])]
+        write_vcd(os.path.join(SIGROK_OUT, "em4100_system.vcd"), {"data": wave},
+                  timescale_ns=1000)
+    got = line.decode()
+    dut._log.info(f"EM4100: {[f'{t:010X}' for t in got]}")
+    assert got == [tag] * 4
+    assert line.errors == [], line.errors

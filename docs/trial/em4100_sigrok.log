@@ -1,0 +1,360 @@
+# sigrok-cli 0.7.2
+# sigrok-cli -I vcd -i test/sigrok_out/em4100_system.vcd -P em4100:data=data:polarity=active-low -A em4100
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: Header
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: Version/customer: 3
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 0
+em4100-1: Version/customer: A
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: Data: 5
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: Data: C
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: Data: 0
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: Data: F
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: Data: 1
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: Data: E
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: Data: 2
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: Data: 7
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: Stop bit
+em4100-1: Column parity 1: OK
+em4100-1: Column parity 2: OK
+em4100-1: Column parity 3: OK
+em4100-1: Column parity 4: OK
+em4100-1: Tag: 3A5C0F1E27
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: Header
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: Version/customer: 3
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 0
+em4100-1: Version/customer: A
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: Data: 5
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: Data: C
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: Data: 0
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: Data: F
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: Data: 1
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: Data: E
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: Data: 2
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: Data: 7
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: Stop bit
+em4100-1: Column parity 1: OK
+em4100-1: Column parity 2: OK
+em4100-1: Column parity 3: OK
+em4100-1: Column parity 4: OK
+em4100-1: Tag: 3A5C0F1E27
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: Header
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: Version/customer: 3
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 0
+em4100-1: Version/customer: A
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: Data: 5
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: Data: C
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: Data: 0
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: Data: F
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: Data: 1
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: Data: E
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: Data: 2
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: Data: 7
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: Stop bit
+em4100-1: Column parity 1: OK
+em4100-1: Column parity 2: OK
+em4100-1: Column parity 3: OK
+em4100-1: Column parity 4: OK
+em4100-1: Tag: 3A5C0F1E27
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: Header
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: Version/customer: 3
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 0
+em4100-1: Version/customer: A
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: Data: 5
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: Data: C
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: Data: 0
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: Data: F
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: Data: 1
+em4100-1: Row parity: OK
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: Data: E
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
+em4100-1: Data: 2
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: 1
+em4100-1: Data: 7
+em4100-1: Row parity: OK
+em4100-1: 0
+em4100-1: 1
+em4100-1: 0
+em4100-1: 1
