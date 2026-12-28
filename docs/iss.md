@@ -4,8 +4,9 @@
 machine code as the chip and produces, clock by clock, the same register values and pin
 levels that the chip's SM must produce.
 
-The model is written from the specification, [isa.md](isa.md), and not from the RTL. This
-independence is the point of the model: when the RTL and the model are run side by side
+The model is written from the specification, [isa.md](isa.md), and not from the RTL. Its author
+had written the first version of isa.md from the RTL, so this is a second implementation, not an
+independent reading of the intent ([verification.md](verification.md)). When the RTL and the model are run side by side
 on the same program and inputs, any difference is a bug in the RTL, in the model, or in
 the specification. Each behaviour in the source carries a reference to the section of
 isa.md it implements.
@@ -92,7 +93,7 @@ for _ in range(100):
 | `en`, `tick`, `executed`, `stalled` | Enable, and what happened at this edge |
 | `pins_in` | The input vector the SM used at this edge (after the input latency) |
 | `pc`, `x`, `osr`, `isr`, `pins`, `pindirs`, `delay` | SM registers after the edge |
-| `oe` | Output enables: `pindirs & (out_mask \| set_mask)` |
+| `oe` | Output enables: `pindirs & (out_mask \| set_mask \| side_mask)` |
 | `pad_out`, `pad_oe` | Values at the pads (after the output latency); an undriven pin reads 0 |
 | `tx_level`, `rx_level`, `tx_overflow`, `rx_overflow` | FIFO state |
 

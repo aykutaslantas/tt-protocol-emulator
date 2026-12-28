@@ -177,7 +177,9 @@ concurrent demo: PASS
 
 With the 1 ms latency timer, 12 of the 13 UART bursts in `fpga/concurrent.sr` have I2C
 traffic inside them (0 of 13 with the 16 ms default, where the host was too slow for
-the transfers to overlap):
+the transfers to overlap). The SPI transfers fall between the bursts, because the host starts each
+one after the I2C read; in simulation all of them overlap
+(`test_four_protocols_concurrently_via_spi`):
 
 <p>
 <picture>

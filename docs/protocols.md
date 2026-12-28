@@ -80,7 +80,7 @@ system clock.
 | `onewire` | 25 | 1 | 1 us tick | standard speed | reset/presence, byte read/write |
 | `ws2812` | 14 | 1 | 15 | 889 kHz | bit timing exact across LED boundaries |
 | `cec` | 20 | 1 | 50 us tick | CEC timing (2.4 ms bit) | arbitration loss visible to the host |
-| `spi_master_v2` | 13 | 4 | 5 | 8 MHz SCK at CLKDIV 1 (tested in ISS and core) | mode 0; side-set drives SCK and CS |
+| `spi_master_v2` | 13 | 4 | 5 | 8 MHz SCK at CLKDIV 1 (tested in ISS, core and system simulation) | mode 0; side-set drives SCK and CS |
 | `i2c_master_v2` | 19 | 2 | 9 | 100 kHz and 400 kHz settings (tested in ISS); CLKDIV 1, 8, 60 in core | side-set drives SCL (open drain), wrap, `release_on_disable` releases the bus; BYTE data in host word bits [30:22] (v1 programs: [29:21]) |
 | `uart_sniff` | 11 | 1 | 16 | as `uart_rx_wrap` | time stamp per byte; no pin driven |
 | `pulse_capture` | 9 | 1 | - | 25 ns resolution at CLKDIV 1 | time stamp per edge; the host must read faster than edges arrive (4-word RX FIFO) |
@@ -134,7 +134,7 @@ and the SCL period against the minimums of UM10204 Table 10. The lines in the mo
 ideal edges; the margins (`i2c_master_fast` at 400 kHz: t_LOW +200 ns, t_HIGH +400 ns) are
 what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 
-## 4. Planned and analysed protocols
+## 4. Analysed protocols
 
 ### 4.1 Completing the required protocols
 
@@ -166,7 +166,7 @@ what is left for the rise time of a real bus (up to 300 ns in Fast-mode).
 | Pulse and frequency measurement | 1 | `pulse_capture.haay` (9 words): `in cnt` at both edges of one input; the differences are the high time, low time and period in clocks (25 ns), modulo 2^24. Exact at CLKDIV 1 for pulses of at least 4 clocks high and 3 low. ISS: `test_pulse_capture.py`; RTL core: `test_pulse_capture.py`, including two SMs on one time axis and the counter wrap; lockstep; system: `test_pulse_capture_via_spi` (shortest pulses, input on a uio pin) |
 | Time-stamped protocol sniffer | 1 | `uart_sniff.haay` (11 words): one word per UART byte, `[31:24]` the byte and `[23:0]` the cycle counter one tick after the start bit, with the bit timing of `uart_rx_wrap.haay`. Several SMs listen to several lines and the host merges their words by time; start bits more than one tick apart are always in order. ISS: `test_uart_sniff.py`; RTL core: `test_uart_sniff.py` (both directions of a link, merged across the counter wrap); lockstep; system: `test_uart_sniff_via_spi` (both directions of a link at 115200 baud, two start bits 30 clocks apart stay in order) |
 | Reprogramming while running | 1 | IMEM writes while other SMs run (isa.md 3.2); covered by lockstep |
-| Real devices | 1 | On a Zybo Z7-20 FPGA, the unchanged RTL read five I2C sensors and ran I2C, SPI, UART TX and UART RX on four SMs at once ([fpga.md](fpga.md)) |
+| Real devices | 1 | On a Zybo Z7-20 FPGA, the unchanged RTL found five I2C sensors, measured with one, and ran I2C, SPI, UART TX and UART RX on its four SMs; I2C and UART overlap in the capture, SPI does not ([fpga.md](fpga.md)) |
 | Protocols drawn at random after the freeze | 1 | A public random number picked NEC infrared, I2S and S/PDIF from a list committed in advance; all three were written for the frozen chip within 72 hours ([flexibility_trial.md](flexibility_trial.md)). Round 2 drew six more (MDIO, LIN master, NES controller, RC-6, EM4100, TDM audio); four of them run with existing programs ([flexibility_trial_2.md](flexibility_trial_2.md)) |
 
 ## 5. Order of work

@@ -4,8 +4,9 @@ iss.py - Protocol Emulator instruction set simulator (ISA v1 + wrap + side-set, 
 
 Clock-accurate model of a single SM: one step() call = one clock (rising edge).
 
-The model was written ONLY from docs/isa.md, without looking at the RTL. The aim is
-independence: in the lockstep test this model runs side by side with the RTL; if they
+The model was written from docs/isa.md, not from the RTL. Its author had written the first
+version of isa.md from the RTL, so it is a second implementation, not an independent reading of
+the intent. In the lockstep test this model runs side by side with the RTL; if they
 differ, there is a bug either in the RTL, in this model, or in the document. The
 "isa.md x.y" references in the code comments point to the source of each behavior in the document.
 

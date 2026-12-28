@@ -41,6 +41,7 @@ must make the proof fail at the expected `assert`.
 | | |
 |---|---|
 | Proves | `empty`, `full`, `overflow` and `pop_data` always equal those of a reference queue written without pointers (head in the low bits, shift on pop). Covers push when full (rejected), pop when empty (ignored), push and pop in one clock, sticky overflow, set winning over clear |
+| Data width | 8 bits in the proof, 32 on the chip. The control logic does not depend on the data, so the result carries over; this step is an argument, not part of the proof |
 | Assumes | reset in the first clock; all other inputs free (including reset later) |
 | Engine, time | `abc pdr`, 2 s |
 | Covers | full (step 5), full after a pop, i.e. pointer wrap (6), overflow (6), push and pop at count 2 (3), overflow set and clear in one clock (6) |
@@ -102,7 +103,7 @@ post-route netlist of a GDS run (Yosys `eqy`):
 
 Result for the GDS run of main after the JTAG merge (RTL tag `rtl-freeze`):
 **551 of 553 partitions proven equivalent**, about 45 minutes with 8 jobs. This covers the
-synthesized logic and everything place and route added (buffers, 3810 hold buffers,
+synthesized logic of that layout and everything place and route added (buffers, 3810 hold buffers,
 resizing, clock tree).
 
 - Synthesis recoded the 12-state host interface FSM from 4-bit binary to one-hot. The
@@ -124,5 +125,6 @@ resizing, clock tree).
 - Not proven formally: clock divider timing, instruction fetch and the shared imem
   (including the rule for writes while an SM runs, `isa.md` 3.2), pin merging between
   SMs in `core.v`. Simulation and lockstep cover them.
+- The equivalence check was not repeated on the final layout, whose RTL is the same.
 - The equivalence check trusts the Liberty cell functions and the Yosys FSM recoding.
 - Timing (STA), layout (DRC, LVS) and analog behaviour are checked by the flow, not here.

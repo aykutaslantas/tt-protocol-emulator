@@ -36,7 +36,7 @@ and modelled in the ISS. Outputs are registered, so they do not glitch. When sev
 drive one pin, the highest-numbered SM that writes it wins. Open-drain buses (I2C, 1-Wire,
 CEC, PS/2) drive 0 and switch the direction.
 
-**Host interface.** SPI mode 0 with five commands. 32-bit register writes are atomic;
+**Host interface.** SPI mode 0 with six commands. 32-bit register writes are atomic;
 STATUS clears with write-1-to-clear. A MicroPython library (`host/`) wraps it and is
 tested against the whole simulated chip.
 
@@ -102,6 +102,6 @@ closed 60 MHz, with or without the changes above.
 
 | Protocol | Measured in simulation |
 |---|---|
-| UART receive | works with bits from 4.5 % too short to 3.5 % too long, also with back-to-back frames |
+| UART receive | tested with bits from 4.5 % too short to 3.5 % too long, also with back-to-back frames |
 | SPI | the slave may change its output up to 25 ns after the clock edge at CLKDIV 1, 125 ns at 2, 875 ns at 8 |
 | WS2812 | 45 clocks per bit, exact at the pad |

@@ -1,4 +1,4 @@
-![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg) ![](../../workflows/fpga/badge.svg)
+![](../../workflows/gds/badge.svg) ![](../../workflows/docs/badge.svg) ![](../../workflows/test/badge.svg)
 
 # Protocol emulator
 
@@ -16,27 +16,28 @@ protocols from lists we had committed before the draw. All nine run on the froze
 </picture>
 </p>
 
-A band is filled where the pin is high, and bands of one colour come from one program. The signals
-come from our instruction-set simulator. The same programs pass on the RTL of the whole chip and
+A band is filled where the pin is high, and bands of one colour come from one program. For the two
+remotes it shows the bursts, not the carrier of 38 or 36 kHz inside them. The signals come from our instruction-set simulator. The same programs pass on the RTL of the whole chip and
 on the netlist of the finished layout, and sigrok's decoders, which we did not write, read the
 results. The nine have been simulated, not yet connected to real devices. Rules, draws and limits:
 [round 1](docs/flexibility_trial.md), [round 2](docs/flexibility_trial_2.md).
 
 ## What sets it apart
 
-- **It took protocols we did not choose.** Nine were drawn by lot after the RTL was frozen. Four of
-  them needed no new instruction.
+- **It took protocols picked by lot.** A public random number chose nine of our 16 candidates after
+  the RTL was frozen. Four of them needed no new instruction.
 - **It compares lines in time.** All four state machines read one cycle counter, so events on
   different pins sort into [one list](#one-clock-for-every-line).
 - **It runs the required protocols together.** UART, SPI and I2C run at once from 63 of the 64
   instruction words, on the netlist of the final layout.
-- **It has met real sensors.** The same RTL ran on an FPGA with four programs at once:
+- **It has met real sensors.** The same RTL ran on an FPGA with four programs loaded:
 
 <p><img src="docs/img/bench.jpg" width="100%" alt="Zybo Z7-20 FPGA board wired to an ST sensor board on a breadboard, with a logic analyzer in front."></p>
 
 The Zybo Z7-20 board on the right holds the chip's RTL. It found the five I2C sensors on the ST
-board on the left, measured gravity and temperature with one of them, and ran I2C, SPI, UART
-transmit and UART receive on the four state machines at the same time. [fpga.md](docs/fpga.md) has
+board on the left and measured gravity and temperature with one of them. With I2C, SPI, UART
+transmit and UART receive on the four state machines, it read the sensor while UART bytes were on
+the wire; the SPI transfers came between them. [fpga.md](docs/fpga.md) has
 the measurements, the logic analyzer captures and four problems that only showed up on hardware.
 
 ## The chip
@@ -128,14 +129,14 @@ Every bit therefore takes four ticks, also across the reload:
 
 | Claim | Evidence |
 |---|---|
-| The nine protocols were not our choice | Lists and rules were committed before the draw; [round 1](docs/flexibility_trial.md) and [round 2](docs/flexibility_trial_2.md) name the public random numbers, and [`tools/trial_draw_2.py`](tools/trial_draw_2.py) repeats the second draw |
+| The nine protocols were drawn at random | Lists and rules were committed before the draw; [round 1](docs/flexibility_trial.md) and [round 2](docs/flexibility_trial_2.md) name the public random numbers, and [`tools/trial_draw_2.py`](tools/trial_draw_2.py) repeats the second draw |
 | Someone else's decoders read them | Logs of sigrok's decoders in [`docs/trial/`](docs/trial) |
 | RTL and simulator agree on every clock | [`test/lockstep/`](test/lockstep) compares them on random programs |
 | The tests catch mistakes | Broken designs and programs must make a test fail: [the list](docs/verification.md#mutation-tests), and what we learned when one did not |
 | FIFOs, the SPI receive path and instruction behaviour are proved | [formal.md](docs/formal.md), with what the proofs leave out |
 | It works after layout | All 41 whole-chip tests pass on the gate-level netlist, the nine drawn protocols among them ([results](docs/verification.md)) |
 | The layout meets timing | Setup slack +7.32 ns at the slow corner; DRC, LVS, antenna and Tiny Tapeout's precheck are clean. Reports in [`evidence/`](evidence), and what is not clean in [design.md](docs/design.md#timing-experiments) |
-| What it cannot do | USB device, 10BASE-T and CAN receive, with the reasons, in [protocols.md](docs/protocols.md) |
+| What it cannot do | USB device, 10BASE-T and CAN receive, with the reasons, in [protocols.md](docs/protocols.md); SPI and I2C are controllers only |
 
 ## Protocols
 

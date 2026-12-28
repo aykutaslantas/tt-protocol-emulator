@@ -103,6 +103,10 @@ whole-chip tests passing on the netlist, the three trial tests among them.
 - **Rule 1, `info.yaml`.** Commit `202e45e` (24 Dec, 05:39 UTC, inside the window) changed pin names
   and the project description in `info.yaml`. The rule says nothing in that file changes. The clock,
   the tile size and the source list are the same, so the chip is too, but the rule was broken.
+- **Scope of NEC.** The scope names the repeat code. It is tested on the simulator at the real
+  carrier and on the RTL core at CLKDIV 10. The whole-chip test, and with it the sigrok log and the
+  gate-level run, contains one frame without a repeat. Read strictly, those three steps cover only
+  part of the scope.
 - **Rule 7, time spent.** We did not record working hours. The table gives the time from the draw to
   the merge instead.
 

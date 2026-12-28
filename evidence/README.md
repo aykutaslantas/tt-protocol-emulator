@@ -13,7 +13,7 @@ Run: [51747728084](https://github.com/aykutaslantas/tt-protocol-emulator/actions
 | `resolved.json` | Every setting of the flow, for repeating the run | `GDS_logs` |
 | `sta_summary.rpt` | Slack and violations at the three corners | `GDS_logs` |
 | `sta_slow_corner.rpt` | Slow corner: the critical path gate by gate, and every pin beyond a slew, fanout or capacitance limit | `GDS_logs` |
-| `gate_level_results.xml` | 40 whole-chip tests on the gate-level netlist, all passing | `gatelevel_test_results` |
+| `gate_level_results.xml` | 41 whole-chip tests on the gate-level netlist, all passing | `gatelevel_test_results` of the second run, below |
 | `precheck_results.md` | Tiny Tapeout's precheck, all ten checks passing | `precheck_reports` |
 | `precheck_drc.xml` | KLayout DRC with the foundry's rules, no violation. The flow itself runs Magic's DRC only | `precheck_reports` |
 

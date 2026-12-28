@@ -248,7 +248,7 @@ The tests check that:
 - every example program assembles to the words used by the RTL tests, also when relocated;
 - `.wrap_target` and `.wrap` give the right EXECCTRL value, including the defaults, `--base`
   and the error cases, and do not change the machine code;
-- `side` values and delays are encoded as in the table of [isa.md](isa.md) Section 4.1 for
+- `side` values and delays are encoded as in the table of [isa.md](isa.md) Section 3.9 for
   every side-set setting, `.side_set` gives the right EXECCTRL fields, and every side-set
   error is reported;
 - the encoding example, the UART receiver table and its wrap version in [isa.md](isa.md)
