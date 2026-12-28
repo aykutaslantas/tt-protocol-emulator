@@ -40,7 +40,17 @@ come from the simulation of the finished layout's netlist, with the three protoc
 competition requires running at the same time.
 
 The design targets IHP's 130 nm process through Tiny Tapeout: 8x4 tiles, 40 MHz, 1 377 lines
-of Verilog.
+of Verilog. This is the finished layout, 1.7 mm wide:
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/layout-dark.svg">
+  <img src="docs/img/layout-light.svg" width="100%" alt="The layout of the chip with its 3455 flip-flops at their real positions, coloured by block. The instruction memory is a ring on the left, the host interface is in the middle, the FIFOs of the four state machines are on the right.">
+</picture>
+</p>
+
+The instruction memory forms a ring around the gates that read it. Six of ten flip-flops hold
+instructions or FIFO words.
 
 ## One clock for every line
 
@@ -101,7 +111,7 @@ that only showed up on hardware.
 | The tests catch mistakes | Broken designs and programs must make a test fail: [the list](docs/verification.md#mutation-tests), and what we learned when one did not |
 | FIFOs, the SPI receive path and instruction behaviour are proved | [formal.md](docs/formal.md), with what the proofs leave out |
 | It works after layout | The 40 whole-chip tests of the layout run pass on the gate-level netlist, the nine drawn protocols among them ([results](docs/verification.md)) |
-| The layout meets timing | Setup slack +7.32 ns at the slow corner; DRC, LVS and antenna checks clean ([write-up](docs/writeup.md)) |
+| The layout meets timing | Setup slack +7.32 ns at the slow corner; DRC, LVS, antenna and Tiny Tapeout's precheck are clean. Reports in [`evidence/`](evidence), and what is not clean in [design.md](docs/design.md#timing-experiments) |
 | What it cannot do | USB device, 10BASE-T and CAN receive, with the reasons, in [protocols.md](docs/protocols.md) |
 
 ## Protocols

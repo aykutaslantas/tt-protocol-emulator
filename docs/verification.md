@@ -120,6 +120,8 @@ failed. A selection:
 - Two eqy partitions are open, both in the MISO read path, which no formal proof covers either.
   Every register read and every received word in the gate-level tests uses it.
 - The host library has not run on the RP2350.
+- 205 pins of the layout exceed the library's slew limit at the slow corner
+  ([design.md](design.md#timing-experiments)).
 
 ## Where the AI assistant was wrong
 

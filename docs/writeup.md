@@ -179,6 +179,12 @@ at the slow corner. We claim 40 MHz, because routing limits this design and smal
 the slack by several nanoseconds. Registering the inputs, a textbook improvement, took it from
 +0.33 to −6.49 ns at the 60 MHz we aimed for then. We measured such ideas in the full flow and
 reverted the ones that lost ([design.md](design.md)).
+
+Not everything is clean: at the slow corner 205 pins have edges slower than the library's limit, one
+of them on the critical path. The slack includes them, but the delay model is less certain
+there, so we keep the margin. [design.md](design.md#timing-experiments) has the details, and
+[`evidence/`](../evidence) the reports of the run.
+
 On 9 December, with 7 ns to spare, we stopped adding hardware and spent the rest of the time on
 programs and tests.
 
