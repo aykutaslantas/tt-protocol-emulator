@@ -11,7 +11,9 @@ library, 134 on the RTL of the blocks and the core (including lockstep), and 41 
 **1. A written specification.** `isa.md` defines every instruction, corner case and latency. The
 order is worth stating: for the first instruction set the RTL came first (28 November), and the
 team member who had not written it wrote the specification from it the next day, with a source line
-for each rule. For wrap and side-set a draft came before the RTL (30 November, pull request 9).
+for each rule. The author of the RTL had designed that instruction set together with it. The
+additions of version 2 were designed by both of us, and for wrap and side-set a draft came before
+the RTL (30 November, pull request 9).
 Reviewing the text found a gap: what happens when a program is written while a state machine (SM)
 runs.
 

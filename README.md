@@ -2,25 +2,42 @@
 
 # Protocol emulator
 
-A small chip that learns serial protocols as programs. Load a few instructions over SPI and its
-pins speak UART, I2C, a TV remote's infrared code or an RFID tag's.
+A programmable chip for serial protocols. A protocol is a short program, loaded over SPI. We have
+written 19 so far, from UART, SPI and I2C to CAN transmit, JTAG and digital audio, and the next one
+needs a new program, not a new chip.
 
-We froze its RTL on 9 December. Then a public random number picked nine
-protocols for it, from lists we had committed before the draw. All nine run on the frozen
-chip, and four of the last six needed no new program, only other data.
+We tested that. We froze the RTL on 9 December, and a public random number then picked nine
+protocols from lists we had committed before the draw. All nine run on the frozen chip:
 
 <p>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/img/nine-dark.svg">
-  <img src="docs/img/nine-light.svg" width="100%" alt="Pin waveforms of the nine protocols drawn by lot. New instructions needed: NEC 9, S/PDIF 9, I2S 24, EM4100 0, RC-6 0, NES controller 11, TDM audio 9, LIN 0, MDIO 0.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/weave-dark.svg">
+  <img src="docs/img/weave-light.svg" width="100%" alt="The nine drawn protocols as bands, filled where the pin is high. NEC and RC-6 remotes share one program of 9 instructions, S/PDIF audio and an RFID tag share another. LIN reuses the CAN program and the Ethernet PHY interface the SWD program. New programs: NES controller 11 instructions, TDM audio 9, I2S audio 24.">
 </picture>
 </p>
 
-These are the waveforms the programs in this repository put on the pins, computed with our
-instruction-set simulator. The same programs pass on the RTL of the whole chip and on the
-netlist of the finished layout, and sigrok's decoders, which we did not write, read the results.
-The nine have been simulated, not yet connected to real devices. Rules, draws and limits:
+A band is filled where the pin is high, and bands of one colour come from one program. The signals
+come from our instruction-set simulator. The same programs pass on the RTL of the whole chip and
+on the netlist of the finished layout, and sigrok's decoders, which we did not write, read the
+results. The nine have been simulated, not yet connected to real devices. Rules, draws and limits:
 [round 1](docs/flexibility_trial.md), [round 2](docs/flexibility_trial_2.md).
+
+## What sets it apart
+
+- **It took protocols we did not choose.** Nine were drawn by lot after the RTL was frozen. Four of
+  them needed no new instruction.
+- **It compares lines in time.** All four state machines read one cycle counter, so events on
+  different pins sort into [one list](#one-clock-for-every-line).
+- **It runs the required protocols together.** UART, SPI and I2C run at once from 63 of the 64
+  instruction words, on the netlist of the final layout.
+- **It has met real sensors.** The same RTL ran on an FPGA with four programs at once:
+
+<p><img src="docs/img/bench.jpg" width="100%" alt="Zybo Z7-20 FPGA board wired to an ST sensor board on a breadboard, with a logic analyzer in front."></p>
+
+The Zybo Z7-20 board on the right holds the chip's RTL. It found the five I2C sensors on the ST
+board on the left, measured gravity and temperature with one of them, and ran I2C, SPI, UART
+transmit and UART receive on the four state machines at the same time. [fpga.md](docs/fpga.md) has
+the measurements, the logic analyzer captures and four problems that only showed up on hardware.
 
 ## The chip
 
@@ -39,8 +56,9 @@ The squares are the real machine code, one row per instruction, filled for a 1. 
 come from the simulation of the finished layout's netlist, with the three protocols the
 competition requires running at the same time.
 
-The design targets IHP's 130 nm process through Tiny Tapeout: 8x4 tiles, 40 MHz, 1 377 lines
-of Verilog. This is the finished layout, 1.7 mm wide:
+The design targets IHP's 130 nm process through Tiny Tapeout: 8x4 tiles, 1 377 lines of Verilog.
+It meets timing at 40 MHz with 7.3 ns of the 25 ns clock period to spare, in the slow corner at
+1.08 V and 125 °C. This is the finished layout, 1.7 mm wide:
 
 <p>
 <picture>
@@ -69,6 +87,20 @@ Two state machines run the same 11-instruction program on the two directions of 
 host sorts their words by time and has the conversation in order. The waveforms and the stamps come
 from the simulation of the layout's netlist.
 
+## One program, two protocols
+
+Many protocols differ in their data, not in their program. Each of these two programs is shown
+complete, with two protocols it runs:
+
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/img/reuse-dark.svg">
+  <img src="docs/img/reuse-light.svg" width="100%" alt="Two complete programs of nine instructions. The first sends NEC and RC-6 remote control frames, the second S/PDIF audio and the code of an EM4100 RFID tag.">
+</picture>
+</p>
+
+The host changes the words it sends and the clock divider. The instructions stay the same.
+
 ## A protocol in five instructions
 
 This is the whole loop that sends eight channels of TDM audio:
@@ -91,15 +123,6 @@ Every bit therefore takes four ticks, also across the reload:
   <img src="docs/img/loop-light.svg" width="100%" alt="Timeline of the loop: out keeps the clock low for two ticks, jmp or set and pull keep it high for two ticks.">
 </picture>
 </p>
-
-## On real hardware
-
-<p><img src="docs/img/bench.jpg" width="100%" alt="Zybo Z7-20 FPGA board wired to an ST sensor board on a breadboard, with a logic analyzer in front."></p>
-
-The same RTL runs on a Zybo Z7-20 FPGA board. It found the five I2C sensors on the ST board on
-the left, measured gravity and temperature with one of them, and ran I2C, SPI, UART transmit and UART receive on the four state machines at once.
-[fpga.md](docs/fpga.md) has the measurements, the logic analyzer captures and four problems
-that only showed up on hardware.
 
 ## Check it yourself
 

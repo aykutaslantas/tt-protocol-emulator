@@ -6,23 +6,12 @@ instruction is in [isa.md](isa.md).
 
 ## Architecture
 
-```
-            RP2350 (TT board)
-                 │ SPI mode 0 (CS, SCK, MOSI, MISO)
-        ┌────────▼─────────┐
-        │ spi_slave +      │  IMEM_WRITE, REG_WRITE/READ,
-        │ host_ctrl        │  TX_BYTES/WORDS, RX_READ
-        └──┬─────────┬─────┘
-           │ imem    │ config, FIFOs
-   ┌───────▼───┐  ┌──▼────────────────────────────────┐
-   │ 64 x 16   │  │ SM0  SM1  SM2  SM3                │
-   │ shared    ├──► each: pc, x, OSR, ISR, CLKDIV,    │
-   │ imem      │  │ TX FIFO 4x32, RX FIFO 4x32        │
-   └───────────┘  └──┬───────────────────────┬────────┘
-       24-bit cycle  │ pins out / pindirs    │ pins in
-       counter ──────┘ (merged, registered)  │ (2-flop sync)
-                         uo_out, uio      ui_in, uio
-```
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/arch-dark.svg">
+  <img src="img/arch-light.svg" width="100%" alt="Block diagram. The host, an RP2350, talks over SPI to the host interface, which loads the shared instruction memory of 64 words, writes settings and moves data through a TX and an RX FIFO of four words per state machine. Four state machines share the memory, a 24-bit cycle counter and 16 pins.">
+</picture>
+</p>
 
 **State machine.** A program counter, one 32-bit scratch register `x`, an output shift
 register fed from the TX FIFO, an input shift register that goes to the RX FIFO, and a

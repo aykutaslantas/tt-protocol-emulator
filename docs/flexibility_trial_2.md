@@ -87,6 +87,15 @@ fix.
 | EM4100 RFID tag | `spdif_tx.haay` | 0 | 18 h 21 min | pass | pass | pass | [`em4100`](trial/em4100_sigrok.log) | pass | **PASS** |
 | TDM audio | `tdm_tx.haay` | 9 | 19 h 14 min | pass | pass | pass | [`tdm_audio`](trial/tdm_sigrok.log) | pass | **PASS** |
 
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/nine-dark.svg">
+  <img src="img/nine-light.svg" width="100%" alt="Pin waveforms of the nine protocols drawn by lot. New instructions needed: NEC 9, S/PDIF 9, I2S 24, EM4100 0, RC-6 0, NES controller 11, TDM audio 9, LIN 0, MDIO 0.">
+</picture>
+</p>
+
+All nine protocols of both rounds, with their fields and the new instructions each one needed.
+
 Merge commits on `main`: MDIO `34ee39a`, LIN `c0d5cd0`, NES `ba27628`, RC-6 `2cf103b`, EM4100
 `4838f43`, TDM `d04ec59`. Gate level: GDS run
 [51747728084](https://github.com/aykutaslantas/tt-protocol-emulator/actions/runs/51747728084) on

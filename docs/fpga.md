@@ -5,7 +5,14 @@ real devices on the board's Pmod connectors and is driven by the same host libra
 (`host/`) that runs against the cocotb models. Everything below was measured on the board
 on 18 December 2026; raw logic analyzer captures are in `docs/fpga/`.
 
-![zybo_top block diagram](fpga/zybo_top_diagram.jpg)
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/board-dark.svg">
+  <img src="img/board-light.svg" width="100%" alt="A PC sends SPI frames over USB to the ARM core of the Zybo board, which passes them to the chip's RTL. Four programs run: an I2C master with the ST sensor board, an SPI master with its output wired to its input, and a UART transmitter wired to a UART receiver. A logic analyzer records the pins.">
+</picture>
+</p>
+
+This is the setup of the last demo below, with four programs at once.
 
 ![The setup: Zybo Z7-20, X-NUCLEO-IKS01A2 sensor board, breadboard with the loopback wires, logic analyzer](fpga/zybo_setup.jpg)
 
@@ -172,7 +179,12 @@ With the 1 ms latency timer, 12 of the 13 UART bursts in `fpga/concurrent.sr` ha
 traffic inside them (0 of 13 with the 16 ms default, where the host was too slow for
 the transfers to overlap):
 
-![UART burst with I2C transfers inside](fpga/concurrent_uart_i2c_spi.png)
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/lab-dark.svg">
+  <img src="img/lab-light.svg" width="100%" alt="Logic analyzer capture from the board: one state machine sends 4 SM over UART while another reads a sensor over I2C; an SPI transfer follows.">
+</picture>
+</p>
 
 One I2C read spreads over 18 ms: between bytes SM0 waits for the next host word and holds
 SCL low, which I2C allows. SM2 keeps sending UART bits without a pause.
