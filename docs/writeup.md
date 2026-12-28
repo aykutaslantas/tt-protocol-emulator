@@ -18,7 +18,7 @@ simulation, and in the second round four of the six needed no new program.
 | Protocols | 19, with 26 programs of 7 to 26 instructions |
 | Drawn by lot after the freeze | 9 of 9 run; the last six within 20 hours of the draw |
 | Tests | 879 in CI, all passing; sigrok's decoders read all nine drawn protocols |
-| Hardware | the same RTL on an FPGA found five I2C sensors, measured with one of them, and ran four programs at once |
+| Hardware | the same RTL on an FPGA found five I2C sensors, measured with one of them, and ran four programs on its four state machines |
 | Layout | 8x4 tiles of IHP sg13cmos5l, 40 MHz with +7.32 ns setup slack at the slow corner; DRC, LVS and antenna clean |
 
 ## 1. Flexibility
@@ -39,10 +39,11 @@ waited for a round of the drand random beacon to be published.
 </picture>
 </p>
 
-A band is filled where the pin is high, and bands of one colour come from one program.
+A band is filled where the pin is high, and bands of one colour come from one program. For the two
+remotes it shows the bursts, not the carrier inside them.
 
-Four of the nine needed no new instruction, and that is the result we did not plan. `swd`, written for ARM debugging, turned out to be a
-program that drives or releases a line for a given number of clocks, and that is also what an
+Four of the nine needed no new instruction, and that is the result we did not plan. `swd`,
+written for ARM debugging, turned out to be a program that drives or releases a line for a given number of clocks, and that is also what an
 Ethernet PHY's management bus needs. `can_tx` sends any sequence of bits, so it can send LIN's
 break, which a UART transmitter cannot. The programs describe shapes on a wire; the host gives
 the shapes a meaning.
@@ -120,8 +121,9 @@ Most of our time went here. Each layer catches something the others cannot; the 
   timing table of the standard, for example how long the clock stays low.
 - **Proofs.** The FIFO, the path of a byte from the SPI pins, the commands that fill the transmit
   FIFOs, side-set and the instruction semantics are proved with SymbiYosys for any number of
-  clocks. Register access, program loading and the read path are covered by tests only. An equivalence check of the RTL against
-  the routed netlist proves 551 of 553 partitions; the other two are open.
+  clocks. Register access, program loading and the read path are covered by tests only. An
+  equivalence check of the RTL against the routed netlist proves 551 of 553 partitions; the other
+  two are open. It ran on an earlier layout of the same RTL, not on the final one.
 - **Tests that are tested.** For almost every change we broke the design, a program or its data
   on purpose and checked that a test fails.
 - **Someone else's opinion.** Our models and our programs come from the same two people, so a
@@ -141,7 +143,7 @@ The unchanged RTL runs on a Zybo Z7-20 FPGA board at 40 MHz ([fpga.md](fpga.md))
 |---|---|
 | UART loopback on two state machines | 52 bytes without an error, 115 211 baud measured for a setting of 115 201 |
 | I2C with an ST sensor board | all five sensors found and identified; one of them measures 1.0 g and 22 °C |
-| Four programs at once | I2C to a sensor, SPI, UART transmit and receive at 2400 baud; the logic analyzer shows I2C traffic during 12 of 13 UART bursts |
+| Four programs at once | I2C to a sensor, SPI, UART transmit and receive at 2400 baud; the logic analyzer shows I2C traffic during 12 of 13 UART bursts; the SPI transfers came between the bursts |
 
 <p>
 <picture>
@@ -162,6 +164,8 @@ The nine drawn protocols have not met a real device yet.
   7.8 µs. Our simulated host keeps up; we expect that MicroPython on the Tiny Tapeout board
   cannot, and that it needs an SPI fed by DMA. In the capture above, I2C pauses with the clock held low
   while it waits for the host.
+- **Controller side only for SPI and I2C.** Our programs are the controller. We have not written or
+  analysed target programs, so we do not claim that the chip can stand in for an SPI or I2C device.
 - **USB device.** It has to answer within a few bit times. Through an SPI host that is not
   possible.
 - **10BASE-T Ethernet.** Half a bit lasts two clocks, and the shortest frame needs more FIFO and

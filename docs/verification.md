@@ -54,7 +54,7 @@ Each wrapper writes its expected values independently of the RTL.
 | SM instructions | next state equals the ISA model | proven (~3 min), 12 covers reached |
 
 **7. Netlist equivalence.** Yosys `eqy` compares the RTL with the routed netlist: 551 of
-553 partitions proven. The first run failed in 430 partitions because synthesis had
+553 partitions proven, on an earlier layout of the same RTL and not on the final one. The first run failed in 430 partitions because synthesis had
 recoded the host FSM to one-hot; adding the same FSM pass to the reference fixed that. The
 last two (one bit each of the MISO read path) need the one-hot invariant; we report them
 as open.
@@ -133,7 +133,7 @@ the design or a program on purpose to see that the tests can fail. Cases worth r
 | The assistant said | The measurement showed |
 |---|---|
 | The critical path is the input shifter; register it | Slack +0.33 → −6.49 ns at 60 MHz. The real path was PC → memory → decode → stall |
-| Synthesis removes 13 unused `EXECCTRL` bits | 128 flops kept by the read-back mux; slack +0.68 → −4.37 ns at 60 MHz |
+| Synthesis removes the 19 unused bits of each `EXECCTRL` | The read-back mux kept all 128 flops instead of 52; slack +0.68 → −4.37 ns at 60 MHz |
 | I2C at 400 kHz needs only CLKDIV 10 | t_LOW 1.25 µs < 1.3 µs; a new program was needed |
 | The PS/2 system test hangs because SPI writes are slow | The device sent its frame before the SM was enabled |
 | The JTAG mismatch is in the ISS harness | The core testbench lacked the input synchronizer (found by a team member) |

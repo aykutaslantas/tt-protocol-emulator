@@ -6,7 +6,7 @@ against which the RTL, the assembler and the instruction set simulator are check
 
 The description matches the RTL at commit `bdef100`. That RTL implements ISA v1 and the
 first ISA v2 features: program wrap (Section 3.8), side-set (Section 3.9), the release
-of a disabled SM's pins (Section 3.6) and the shared cycle counter (Sections 2.3, 5.3). The other planned v2 changes are listed in
+of a disabled SM's pins (Section 3.6) and the shared cycle counter (Sections 2.3, 5.3). Candidates for a next version are listed in
 Section 11. Each rule cites its source as `file:line` (for example `src/sm.v:352`). If the
 RTL and this document disagree, the disagreement is a bug in one of them and must be
 resolved explicitly, by changing either the RTL or this document.
@@ -653,8 +653,8 @@ Notes:
 - The `n` bits taken are always the **low** `n` bits of the source; for `in pins`, bit 0 is
   pin `in_base`, bit 1 is pin `in_base + 1`, and so on.
 - `in pins` does **not** wrap: pins above 15 read as 0. A relative `WAIT`, in contrast,
-  wraps modulo 16 (Section 5.2). ISA v2 is planned to make `in pins` wrap as well
-  (Section 11).
+  wraps modulo 16 (Section 5.2). Making `in pins` wrap as well is a
+  candidate for a next version (Section 11).
 - With `n = 32` the ISR is replaced by the source value in both directions.
 - The ISR has no bit counter and is never pushed automatically; use `PUSH`.
 
@@ -880,7 +880,8 @@ another SM (pins 8..15 are read back from the pad).
 
 ### 8.2 Pin groups
 
-Each SM has two output groups, defined by PINCTRL (`src/sm.v:213-217`):
+Each SM has three output groups. OUT and SET are defined by PINCTRL (`src/sm.v:213-217`),
+side-set by EXECCTRL:
 
 | Group | Used by | Pins | Size |
 |-------|---------|------|------|
