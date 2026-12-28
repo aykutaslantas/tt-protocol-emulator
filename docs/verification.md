@@ -38,9 +38,8 @@ overflow and others).
 
 **5. Whole chip and gate level.** System tests go through the SPI host interface at the
 Tiny Tapeout pins, as the RP2350 will. The same tests run on the gate-level netlist.
-In the GDS run of 25 December (commit `d04ec59`) all 40 passed, among them the nine protocols of the
-flexibility trial. The 41st, for `flush_tx()` of the host library, was added after that run; its
-gate-level result is pending.
+In the [GDS run of 28 December](https://github.com/aykutaslantas/tt-protocol-emulator/actions/runs/52233625261)
+(commit `8f71a76`) all 41 passed, among them the nine protocols of the flexibility trial.
 
 **6. Formal proofs** ([formal.md](formal.md)). SymbiYosys, unbounded, on the RTL as it is.
 Each wrapper writes its expected values independently of the RTL.

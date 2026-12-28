@@ -133,7 +133,7 @@ Every bit therefore takes four ticks, also across the reload:
 | RTL and simulator agree on every clock | [`test/lockstep/`](test/lockstep) compares them on random programs |
 | The tests catch mistakes | Broken designs and programs must make a test fail: [the list](docs/verification.md#mutation-tests), and what we learned when one did not |
 | FIFOs, the SPI receive path and instruction behaviour are proved | [formal.md](docs/formal.md), with what the proofs leave out |
-| It works after layout | The 40 whole-chip tests of the layout run pass on the gate-level netlist, the nine drawn protocols among them ([results](docs/verification.md)) |
+| It works after layout | All 41 whole-chip tests pass on the gate-level netlist, the nine drawn protocols among them ([results](docs/verification.md)) |
 | The layout meets timing | Setup slack +7.32 ns at the slow corner; DRC, LVS, antenna and Tiny Tapeout's precheck are clean. Reports in [`evidence/`](evidence), and what is not clean in [design.md](docs/design.md#timing-experiments) |
 | What it cannot do | USB device, 10BASE-T and CAN receive, with the reasons, in [protocols.md](docs/protocols.md) |
 
