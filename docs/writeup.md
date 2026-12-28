@@ -34,12 +34,14 @@ waited for a round of the drand random beacon to be published.
 
 <p>
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="img/nine-dark.svg">
-  <img src="img/nine-light.svg" width="100%" alt="Pin waveforms of the nine protocols drawn by lot. New instructions needed: NEC 9, S/PDIF 9, I2S 24, EM4100 0, RC-6 0, NES controller 11, TDM audio 9, LIN 0, MDIO 0.">
+  <source media="(prefers-color-scheme: dark)" srcset="img/weave-dark.svg">
+  <img src="img/weave-light.svg" width="100%" alt="The nine drawn protocols as bands, filled where the pin is high. NEC and RC-6 remotes share one program of 9 instructions, S/PDIF audio and an RFID tag share another. LIN reuses the CAN program and the Ethernet PHY interface the SWD program. New programs: NES controller 11 instructions, TDM audio 9, I2S audio 24.">
 </picture>
 </p>
 
-The zeros are the result we did not plan. `swd`, written for ARM debugging, turned out to be a
+A band is filled where the pin is high, and bands of one colour come from one program.
+
+Four of the nine needed no new instruction, and that is the result we did not plan. `swd`, written for ARM debugging, turned out to be a
 program that drives or releases a line for a given number of clocks, and that is also what an
 Ethernet PHY's management bus needs. `can_tx` sends any sequence of bits, so it can send LIN's
 break, which a UART transmitter cannot. The programs describe shapes on a wire; the host gives
@@ -89,9 +91,9 @@ differences follow from the small area and the SPI link:
 Side-set goes the other way: ours reaches two pins, the PIO's up to five.
 [design.md](design.md) has the full comparison.
 
-The counter is what we would point to as new compared with the PIO. A program can put the time into its data word, and
-because all four state machines read the same counter, the words of different lines sort into one
-list:
+The counter is what we would point to as new compared with the PIO. A program can put the time
+into its data word, and because all four state machines read the same counter, the words of
+different lines sort into one list:
 
 <p>
 <picture>
@@ -141,7 +143,12 @@ The unchanged RTL runs on a Zybo Z7-20 FPGA board at 40 MHz ([fpga.md](fpga.md))
 | I2C with an ST sensor board | all five sensors found and identified; one of them measures 1.0 g and 22 °C |
 | Four programs at once | I2C to a sensor, SPI, UART transmit and receive at 2400 baud; the logic analyzer shows I2C traffic during 12 of 13 UART bursts |
 
-![Logic analyzer capture: one state machine sends "4 SM" over UART while another reads a sensor over I2C; an SPI transfer follows](fpga/concurrent_uart_i2c_spi.png)
+<p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="img/lab-dark.svg">
+  <img src="img/lab-light.svg" width="100%" alt="Logic analyzer capture from the board: one state machine sends 4 SM over UART while another reads a sensor over I2C; an SPI transfer follows.">
+</picture>
+</p>
 
 The bench also showed what simulation had not. A receiver started together with its transmitter
 took the line's low level after reset for a start bit. Three sensors had no power and held the
