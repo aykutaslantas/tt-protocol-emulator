@@ -29,6 +29,12 @@ Where to look in `metrics.json`:
 | DRC, LVS, antenna | `magic__drc_error__count`, `design__lvs_error__count`, `antenna__violating__nets` | 0, 0, 0 |
 | Slew, capacitance, fanout beyond the limit | `design__max_slew_violation__count`, `design__max_cap_violation__count`, `design__max_fanout_violation__count` | 205, 80, 17: see [design.md](../docs/design.md#timing-experiments) |
 
+The layout was run again on 28 December
+([52233625261](https://github.com/aykutaslantas/tt-protocol-emulator/actions/runs/52233625261),
+commit `8f71a76`), after a test for the host library had been added. The RTL is the same, and so is
+every design figure in `metrics.json`: only the tool run times differ. All 41 whole-chip tests pass
+on that netlist, and the precheck passes.
+
 The gate-level tests simulate the logic of the netlist, without the delays of the layout. The timing
 is checked by the static timing analysis above.
 
