@@ -238,7 +238,7 @@ async def uart_send(dut, b, pin, byte, bit_cycles, stop=1):
 
 @cocotb.test()
 async def test_uart_rx(dut):
-    """UART RX program: random bytes, +-3% baud error and framing error."""
+    """UART RX program: random bytes, bits 3 % too short and too long, framing error."""
     RX_PIN, CLKDIV = 6, 2
     NOMINAL = UART_RX_TICKS_PER_BIT * CLKDIV   # 32 clocks / bit
 
@@ -287,7 +287,7 @@ async def uart_send_stream(dut, b, pin, data, bit_cycles):
 
 @cocotb.test()
 async def test_uart_rx_back_to_back(dut):
-    """UART RX, back-to-back bytes (no gap) and +-3% baud error.
+    """UART RX, back-to-back bytes (no gap), bits 3 % too short and too long.
     Regression: the old program (stop @ 9.5 bit, return with JMP 0) saw the next start bit
     late with a fast transmitter here."""
     RX_PIN, CLKDIV = 6, 8                      # 128 clocks / bit: fine time resolution

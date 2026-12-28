@@ -109,6 +109,8 @@ values, not taken from a specification (rule 4 of round 1).
   decode is less independent than the others.
 - **EM4100.** The pin carries the digital code. The coil and its load switch, which a real tag
   needs, are not part of the chip.
+- **LIN and NES logs.** Both decoders are stacked on another one (UART, SPI). The logs hold the
+  output of the upper decoder only, so messages of the lower one were not checked.
 - **LIN.** Master only: header out, response in. The slave in the tests is our model. The TX
   pin is low, which is dominant on the bus, until its state machine is enabled; the host has to
   enable it before the receiver.

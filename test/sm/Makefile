@@ -1,4 +1,4 @@
-# sm.v unit testleri (cocotb + Icarus)
+# Unit tests of sm.v (cocotb + Icarus)
 SIM ?= icarus
 TOPLEVEL_LANG ?= verilog
 

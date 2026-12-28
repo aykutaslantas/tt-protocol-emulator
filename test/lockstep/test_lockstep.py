@@ -506,23 +506,40 @@ async def test_random_programs(dut):
     ls.check_coverage(REQUIRED)
 
 
+def deal(rng, sizes, deck):
+    """Names of the programs for one run: at most NSM, together at most IMEM_WORDS words.
+    deck: the programs still waiting for their turn, in random order; they go first, the room
+    that is left is filled with other programs. An empty deck is shuffled again."""
+    if not deck:
+        deck += rng.sample(sorted(sizes), len(sizes))
+    others = sorted(set(sizes) - set(deck))
+    picked, used = [], 0
+    for name in deck + rng.sample(others, len(others)):
+        if len(picked) < NSM and used + sizes[name] <= IMEM_WORDS:
+            picked.append(name)
+            used += sizes[name]
+    deck[:] = [name for name in deck if name not in picked]
+    return picked
+
+
 @cocotb.test()
 async def test_example_programs(dut):
-    """The programs under tools/programs/: in every run a random selection that fits in imem,
-    each at its own base address (relocation), with its own entry and EXECCTRL value
-    (random side_base for programs with side-set; random release_on_disable).
+    """The programs under tools/programs/, dealt from a shuffled deck, so that every program runs
+    at least once: runs are added if LOCKSTEP_RUNS is too small for that. Each program has
+    its own base address (relocation), its own entry and EXECCTRL value (random side_base for
+    programs with side-set; random release_on_disable).
     Pins and host traffic random: no device, only whether the RTL and the ISS agree."""
     ls = await start(dut)
-    files = sorted(PROGRAMS.glob("*.haay"))
+    files = {f.stem: f for f in PROGRAMS.glob("*.haay")}
+    sizes = {name: len(asm.assemble_file(f).words) for name, f in files.items()}
     runs, cycles = env_int("LOCKSTEP_RUNS", 12), env_int("LOCKSTEP_CYCLES", 3000)
-    for run in range(runs):
+    deck, not_run, run = [], set(files), 0
+    while run < runs or not_run:
         rng = ls.rng
         picked, base = [], 0
-        for f in rng.sample(files, len(files)):
-            size = len(asm.assemble_file(f).words)
-            if base + size <= IMEM_WORDS and len(picked) < NSM:
-                picked.append((f.stem, asm.assemble_file(f, base=base)))
-                base += size
+        for name in deal(rng, sizes, deck):
+            picked.append((name, asm.assemble_file(files[name], base=base)))
+            base += sizes[name]
         words = [rng.getrandbits(16) for _ in range(IMEM_WORDS)]
         for _, prog in picked:
             words[prog.base:prog.base + len(prog.words)] = prog.words
@@ -539,5 +556,8 @@ async def test_example_programs(dut):
             ls.set_enable(i, True)
         await run_session(ls, cycles, random_host(scale=2.0), toggle=0)
         dut._log.info(f"run {run}: {', '.join(n for n, _ in picked)}: no difference")
+        not_run -= {n for n, _ in picked}
+        run += 1
+    dut._log.info(f"{len(files)} programs, each in at least one of {run} runs")
     ls.check_coverage(["jmp taken", "jmp not taken", "wait", "in", "out", "pull", "push",
                        "set", "stall wait", "stall pull", "wrap", "delay > 0"])

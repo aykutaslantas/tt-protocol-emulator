@@ -88,7 +88,7 @@ async def i2c_bus(dut, slave, mon, stats):
         drv = int(dut.pins_driven.value)
         out = int(dut.pins_out.value)
         for p in (SDA, SCL):
-            assert not ((drv >> p) & 1 and (out >> p) & 1), f"pin {p} 1'e suruluyor"
+            assert not ((drv >> p) & 1 and (out >> p) & 1), f"pin {p} is driven to 1"
         if not (drv >> SCL) & 1 and slave.scl_low:
             slave.held += 1
         sda = 0 if ((drv >> SDA) & 1) or slave.sda_low else 1

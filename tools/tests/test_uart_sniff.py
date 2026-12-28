@@ -89,8 +89,8 @@ def test_bytes_and_time_stamps(seed):
 
 @pytest.mark.parametrize("error", [-0.04, 0.0, 0.03])
 def test_115200_back_to_back(error):
-    """115200 baud, 40 MHz, CLKDIV 21 + 180/256: back-to-back frames, -4 % .. +3 % baud error
-    (same bit timing as uart_rx_wrap.haay). The stamps increase over consecutive frames."""
+    """115200 baud, 40 MHz, CLKDIV 21 + 180/256: back-to-back frames, bits 4 % too short to 3 % too
+    long (same bit timing as uart_rx_wrap.haay). The stamps increase over consecutive frames."""
     bit = 40e6 / 115200 * (1 + error)
     line = UartLine(bit=bit)
     data = bytes(range(0x30, 0x30 + 24))

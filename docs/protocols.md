@@ -51,7 +51,7 @@ in CI.
 | EM4100 RFID tag (flexibility trial 2) | `spdif_tx`, unchanged | **1** | `test_em4100.py`: three repetitions without a gap, all parity bits; 512 us per bit measured on the pin; word and program mutations | `test_em4100.py`: three repetitions (256 times faster) | `test_lockstep.py` | `test_em4100_tag_via_spi` (real rate in RTL, 256 times faster at gate level); [sigrok `em4100`](trial/em4100_sigrok.log) |
 | TDM audio transmitter (flexibility trial 2) | `tdm_tx` | **1** | `test_tdm.py`: four frames of 8 slots without a gap, 8 kHz measured on the pin, underrun; word and program mutations | `test_tdm.py`: four frames | `test_lockstep.py` | `test_tdm_via_spi`; [sigrok `tdm_audio`](trial/tdm_sigrok.log) |
 
-Lockstep (`test/lockstep/`) runs every program in `tools/programs/` against the
+Lockstep (`test/lockstep/`) runs every program in `tools/programs/` at least once against the
 ISS with random pins and host traffic, without device models. It checks that RTL and
 ISS agree; the device-model tests check that the waveform is correct.
 

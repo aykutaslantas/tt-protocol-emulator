@@ -238,7 +238,7 @@ LOCKSTEP_RUNS=50 LOCKSTEP_CYCLES=10000 make
 | Test | Stimulus |
 |------|----------|
 | `test_random_programs` | 64 random instruction words (one in ten fully random, so reserved opcodes, sources and destinations occur), random CLKDIV, PINCTRL and EXECCTRL per SM (wrap, all side-set settings including the reserved ones, and `release_on_disable`), SMs disabled and reconfigured at random times, and IMEM writes while the SMs run, aimed at each SM's `pc`, `pc + 1` and `wrap_bottom` |
-| `test_example_programs` | The programs in `tools/programs/`, several at a time at their own base addresses, with their entry points and EXECCTRL values (random `side_base` and `release_on_disable`) |
+| `test_example_programs` | The programs in `tools/programs/`, dealt from a shuffled deck so that each runs at least once, several at a time at their own base addresses, with their entry points and EXECCTRL values (random `side_base` and `release_on_disable`) |
 
 Both tests drive random input pins and switch the host traffic between phases: normal, no
 TX words (blocking PULL waits, non-blocking PULL takes `x`), no RX reads (blocking PUSH

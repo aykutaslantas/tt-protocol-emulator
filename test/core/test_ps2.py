@@ -48,7 +48,7 @@ async def bus(dut, dev, chip_clk_low):
         await FallingEdge(dut.clk)
         driven, value = int(dut.pins_driven.value), int(dut.pins_out.value)
         for p in (DATA, CLK):
-            assert not ((driven >> p) & 1 and (value >> p) & 1), f"pin {p} 1'e suruluyor"
+            assert not ((driven >> p) & 1 and (value >> p) & 1), f"pin {p} is driven to 1"
         chip_clk = (driven >> CLK) & 1
         chip_data = (driven >> DATA) & 1
         clk = 0 if chip_clk or pull_clk else 1
