@@ -81,6 +81,21 @@ Hold: +0.071 ns at the fast corner, with LibreLane 3.1.0. With 3.1.0rc1 the same
 layout has 41 134 standard cells and 3455 flip-flops at 50.6 % utilization, and the flow reports
 11.34 mW at the typical corner. 40 MHz is the RP2350's 120 MHz divided by 3.
 
+**What is not clean.** Some nets are longer or drive more than the cell library's limits allow. The
+flow reports them and does not fail on them:
+
+| Limit | Beyond it, slow corner | Worst value |
+|---|---|---|
+| Slew (rise or fall time) | 205 pins on 49 nets | 5.46 ns, limit 2.51 ns |
+| Load capacitance | 72 outputs (80 at the fast corner) | 0.48 pF, limit 0.30 pF |
+| Fanout | 17 outputs | 13 inputs, limit 8 |
+
+No clock net is among them. The timing analysis includes these slow edges, and the slack above is
+with them. But beyond its limits the library's delay model is less certain, and the slowest edge is on
+the critical path: one gate there takes 4.3 ns. That is one more reason to claim 40 MHz and
+keep the 7 ns. We found this after the RTL freeze and left it. The reports are in
+[`evidence/`](../evidence).
+
 **Tried and reverted.** These runs were made at 60 MHz, our target until 6 December. Setup slack at
 the slow corner:
 
