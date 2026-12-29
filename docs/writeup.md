@@ -193,7 +193,8 @@ reverted the ones that lost ([design.md](design.md)).
 
 Not everything is clean: at the slow corner 205 pins have edges slower than the library's limit, one
 of them on the critical path. The slack includes them, but the delay model is less certain
-there, so we keep the margin. [design.md](design.md#timing-experiments) has the details, and
+there, so we keep the margin. Some outputs also drive more than the library allows: up to 80 by
+capacitance and 17 by fanout. [design.md](design.md#timing-experiments) has the details, and
 [`evidence/`](../evidence) the reports of the run.
 
 On 9 December, with 7 ns to spare, we stopped adding hardware and spent the rest of the time on
@@ -224,5 +225,6 @@ against the simulated chip and ran the FPGA demos from a PC; it has not run on t
 ## Team
 
 Aykut İsmet Aslantaş: instruction set and RTL, timing closure, formal proofs and netlist
-equivalence, FPGA prototype. Hayrunisa İçlek: assembler, instruction-set simulator, most protocol
-programs, lockstep test. Both wrote tests and reviewed each other's pull requests.
+equivalence, FPGA prototype. Hayrunisa İçlek: written instruction-set specification, assembler,
+instruction-set simulator, host library, lockstep test. Both wrote protocol programs, 13 each, and
+tests, and reviewed each other's pull requests.

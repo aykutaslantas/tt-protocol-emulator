@@ -18,7 +18,8 @@ Reviewing the text found a gap: what happens when a program is written while a s
 runs.
 
 **2. An instruction-set simulator (ISS).** `tools/iss.py` was written from the specification by the
-same team member, not by the author of the RTL. It models the input synchronizer and the output
+same team member, not by the author of the RTL. For side-set and the cycle counter, it was extended
+after its author had seen the RTL change. It models the input synchronizer and the output
 register. It is a second implementation, but not an independent reading of the protocols or of the
 intent: see "What remains open".
 
